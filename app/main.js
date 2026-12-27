@@ -39,9 +39,15 @@
   /* Photos added from a phone. The package's own service (app/service) keeps and serves them;
      the last known list is cached so a saved choice is valid before the service answers. */
   var PHOTO_QUERY = /[?&]photos=([^&]+)/.exec(window.location.search);
-  var PHOTO_BASE = PHOTO_QUERY ? (PHOTO_QUERY[1] === 'off' ? '' : decodeURIComponent(PHOTO_QUERY[1])) : window.tizen ? 'http://127.0.0.1:8793' : '';
+  var PHOTO_LIST = PHOTO_QUERY && PHOTO_QUERY[1] !== 'off' ? decodeURIComponent(PHOTO_QUERY[1]).split(',') : [];
+  var PHOTO_BASE = PHOTO_QUERY ? (PHOTO_LIST[0] || '') : window.tizen ? 'http://127.0.0.1:8793' : '';
+  /* Where the service answered last time; found again at each start (loopback first, then the TV's own address). */
+  var PHOTO_BASE_KEY = 'cleanframe.photobase.v1', PHOTO_PORT = 8793, PHOTO_BASES = PHOTO_QUERY ? PHOTO_LIST.slice() : ['http://127.0.0.1:8793', 'http://localhost:8793'];
+  if (PHOTO_BASE && !PHOTO_QUERY) try {
+    if (/^http:\/\/[0-9a-z.]+:8793$/.test(localStorage.getItem(PHOTO_BASE_KEY) || '')) PHOTO_BASE = localStorage.getItem(PHOTO_BASE_KEY);
+  } catch (err) { /* default address */ }
   var PHOTO_KEY = 'cleanframe.userwalls.v1', PHOTO_RETRY = [1500, 4000, 10000, 20000], PHOTO_REFRESH = 5 * 60 * 1000;
-  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0;
+  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0, photoFault = '', PHOTO_AGAIN = 30000;
   function isUserWall(id) { return /^u-[a-z0-9]{10}$/.test(id); }
   function userWall(p) {
     if (!p || !isUserWall(p.id)) return null;
@@ -619,15 +625,16 @@
   function openSettings() { push({ id: 'settings', f: { id: S.settingsFocus, head: 0 } }); }
   var GROUP_AXIS = { background: 'bg', layout: 'layout', typography: 'font', focus: 'focus', frame: 'frame', rotation: 'mode', clock: 'clock', artmode: 'art', phone: 'phone' };
   /* ---------- Photos from a phone ---------- */
-  function photoRequest(method, name, done) {
+  function photoRequest(method, name, done, base) {
     var x = new window.XMLHttpRequest(), finished = false;
     function finish(data) { if (finished) return; finished = true; done(data); }
     try {
-      x.open(method, PHOTO_BASE + name, true); x.timeout = 4000;
-      x.onload = function () { var data = null; try { data = x.status === 200 ? JSON.parse(x.responseText) : null; } catch (err) { data = null; } finish(data); };
-      x.onerror = x.ontimeout = function () { finish(null); };
+      x.open(method, (base || PHOTO_BASE) + name, true); x.timeout = 4000;
+      x.onload = function () { var data = null; try { data = x.status === 200 ? JSON.parse(x.responseText) : null; } catch (err) { data = null; } photoFault = data ? '' : 'answered ' + x.status; finish(data); };
+      x.onerror = function () { photoFault = 'no answer'; finish(null); };
+      x.ontimeout = function () { photoFault = 'timed out'; finish(null); };
       x.send();
-    } catch (err) { finish(null); }
+    } catch (err) { photoFault = 'blocked'; finish(null); }
   }
   function photoPanelOpen() { var t = top(); return t.id === 'wallpaper' || (t.id === 'appearance' && t.group === 'phone'); }
   function setUserWalls(list) {
@@ -643,19 +650,39 @@
     if (!wall(S.c.wall)) setLook({ wall: WALLS[0].id }, {});
     else render();
   }
+  /* Asks the last good address, then every other candidate, and remembers the one that answers. */
+  function photoProbe(done) {
+    var bases = [PHOTO_BASE], faults = [], moved = false;
+    PHOTO_BASES.forEach(function (base) { if (bases.indexOf(base) < 0) bases.push(base); });
+    (function next(i) {
+      if (i >= bases.length) { photoFault = faults.join(', '); done(null); return; }
+      photoRequest('GET', '/api/tv', function (data) {
+        if (!data || !data.photos) { faults.push(bases[i].replace(/^http:\/\//, '').replace(/:\d+$/, '') + ' ' + photoFault); next(i + 1); return; }
+        if (PHOTO_BASE !== bases[i]) { PHOTO_BASE = bases[i]; moved = true; try { localStorage.setItem(PHOTO_BASE_KEY, PHOTO_BASE); } catch (err) { /* found again next start */ } }
+        done(data, moved);
+      }, bases[i]);
+    })(0);
+  }
   function syncPhotos(attempt) {
     if (!PHOTO_BASE || S.c.phone === 'off') return;
     clearTimeout(photoTimer);
-    photoRequest('GET', '/api/tv', function (data) {
+    photoProbe(function (data, moved) {
       if (S.c.phone === 'off') return;
       if (data && data.photos && data.photos.forEach) {
         photoInfo = { code: String(data.code || ''), port: Number(data.port) || 8793, addresses: data.addresses && data.addresses.join ? data.addresses : [] };
         photoState = 'ready'; setUserWalls(data.photos);
+        // A phone photo chosen earlier could not load from the old address: load it from the new one.
+        if (moved && isUserWall(S.c.wall) && wall(S.c.wall) && S.wallShown !== S.c.wall) setLook({ wall: S.c.wall }, { transient: true });
         photoTimer = setTimeout(function () { syncPhotos(PHOTO_RETRY.length); }, PHOTO_REFRESH);
       } else if (attempt < PHOTO_RETRY.length) {
         photoTimer = setTimeout(function () { syncPhotos(attempt + 1); }, PHOTO_RETRY[attempt]);
         return;
-      } else if (photoState !== 'ready') photoState = 'failed';
+      } else {
+        // The TV may have closed the service (Art Mode does). Ask for it again and keep looking.
+        photoState = 'failed';
+        if (FrameDevice.startService) FrameDevice.startService('Photos');
+        photoTimer = setTimeout(function () { syncPhotos(PHOTO_RETRY.length); }, PHOTO_AGAIN);
+      }
       if (photoPanelOpen()) render();
     });
   }
@@ -663,7 +690,7 @@
     if (S.c.phone === 'off') return 'Turn on to add your own wallpapers from a phone on your home Wi-Fi.';
     if (photoState === 'ready' && photoInfo.addresses.length) return 'On your phone, open http://' + photoInfo.addresses[0] + ':' + photoInfo.port + ' and enter the code ' + photoInfo.code + '. Your photos then appear under Wallpaper.';
     if (photoState === 'ready') return 'The TV is not on your home network, so a phone cannot reach it yet.';
-    return photoState === 'failed' ? 'The photo page did not start on this TV.' : 'Starting the photo page…';
+    return photoState === 'failed' ? 'The photo page is not running yet (' + (photoFault || 'no answer') + '). The TV keeps trying; look again in a minute.' : 'Starting the photo page…';
   }
   /* Follows the saved choice: start the service and read its list, or stop it and drop its photos. */
   function syncPhonePhotos() {
@@ -677,11 +704,14 @@
     } else {
       if (FrameDevice.startService) FrameDevice.startService('Photos');
       photoTimer = setTimeout(function () { syncPhotos(0); }, 0);
+      if (FrameDevice.addresses && !PHOTO_QUERY) FrameDevice.addresses(function (list) {
+        list.forEach(function (host) { var base = 'http://' + host + ':' + PHOTO_PORT; if (PHOTO_BASES.indexOf(base) < 0) PHOTO_BASES.push(base); });
+      });
     }
   }
   function openAppearance(group) {
     var axis = GROUP_AXIS[group];
-    if (group === 'phone') syncPhotos(PHOTO_RETRY.length);
+    if (group === 'phone' && PHOTO_BASE && S.c.phone !== 'off') { if (photoState !== 'ready' && FrameDevice.startService) FrameDevice.startService('Photos'); syncPhotos(photoState === 'ready' ? PHOTO_RETRY.length : 0); }
     var action = S.detailFocus[group] || (axis ? choice(axis, S.c[axis]).action : 'samsung.home');
     push({ id: 'appearance', group: group, f: { action: action } });
   }

@@ -33,6 +33,10 @@ function log() {
 }
 function sha(text) { return crypto.createHash('sha256').update(String(text)).digest('hex'); }
 function loopback(address) { return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'; }
+function bare(address) { return String(address || '').replace(/^::ffff:/, ''); }
+// The TV app may have to call the TV's own network address: some firmware blocks loopback for apps.
+// A connection whose two ends carry one address comes from this machine.
+function sameMachine(socket) { return loopback(socket.remoteAddress) || (!!socket.remoteAddress && bare(socket.remoteAddress) === bare(socket.localAddress)); }
 function privateAddress(address) {
   var a = String(address || '').replace(/^::ffff:/, '');
   return loopback(address) || /^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2\d|3[01])\./.test(a) || /^169\.254\./.test(a) || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe80:/i.test(a);
@@ -142,9 +146,9 @@ function create(options) {
   }
 
   function handle(req, res) {
-    var remote = req.socket.remoteAddress, local = loopback(remote), url = String(req.url || '').split('?')[0], origin = req.headers.origin, match;
+    var remote = req.socket.remoteAddress, local = sameMachine(req.socket), url = String(req.url || '').split('?')[0], origin = req.headers.origin, match;
     var host = String(req.headers.host || '').replace(/:\d+$/, '');
-    if (!privateAddress(remote)) { req.socket.destroy(); return; }
+    if (!local && !privateAddress(remote)) { req.socket.destroy(); return; }
     // An address by number only: a hostile site cannot point its own name here.
     if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(host) && host !== 'localhost') return send(res, 400, { error: 'Open this page by the address shown on the TV.' });
 
@@ -159,7 +163,9 @@ function create(options) {
         setTimeout(function () { stop(); if (options.exitOnStop) process.exit(0); }, 100);
         return;
       }
-      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: options.addresses || lanAddresses(), max: MAX_PHOTOS, photos: tvPhotos() }, null, cors);
+      var addresses = options.addresses || lanAddresses(), own = bare(req.socket.localAddress);
+      if (!addresses.length && own && !loopback(req.socket.localAddress)) addresses = [own];
+      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: addresses, max: MAX_PHOTOS, photos: tvPhotos() }, null, cors);
     }
     match = /^\/p\/(u-[a-z0-9]{10})(|-thumb|-panel|-field-blur|-field-frost|-field-clear|-study-soft)\.jpg$/.exec(url);
     if (match) {

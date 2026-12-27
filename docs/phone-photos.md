@@ -24,8 +24,11 @@ numeric address, changes need the code (five wrong tries lock sign-in for five
 minutes) and the TV-only routes answer loopback alone. Traffic is plain HTTP on
 the home network. Up to 40 photos.
 
-Unverified on the TV: that the service runtime starts with a public
-certificate on this firmware, the data folder path, and the request origin the
-installed app sends. Check these first on a device.
+On the 2025 Frame Pro (Tizen 10) the service starts with a public certificate
+and stays up through Art Mode, but the installed app got no answer from
+127.0.0.1. Home therefore tries loopback first and then the TV's own network
+address (`FrameDevice.addresses`), remembers the one that answers, and the
+service treats a connection from its own address as the TV app. That fallback
+is not yet confirmed on the TV.
 
 Checks: `pnpm check:photos` (add a folder argument to keep screenshots).

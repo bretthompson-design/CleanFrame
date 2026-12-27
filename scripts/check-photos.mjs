@@ -80,6 +80,11 @@ try {
   await home.waitForFunction(wanted => { try { window.ShoreQA.look({ wall: wanted }); return true; } catch (error) { return false; } }, id);
   await home.waitForFunction(() => window.ShoreQA.ready());
 
+  // Some TVs block loopback: with the first address dead, Home must find the service at the next one
+  // and load the chosen phone photo from there.
+  await home.goto(preview.baseURL + '/home/?night=0&photos=' + encodeURIComponent('http://127.0.0.1:9,' + base));
+  await home.waitForFunction(wanted => document.querySelector('img.photo') && document.querySelector('img.photo').src.indexOf(wanted) >= 0 && document.querySelector('img.photo').naturalWidth === 1920, id, { timeout: 20000 }).then(
+    () => check(true, 'Home finds the service at a second address and shows the chosen photo'), () => check(false, 'Home finds the service at a second address and shows the chosen photo'));
   // Restart with the service gone: the saved choice must fall back to a built-in wallpaper.
   await home.reload();
   await home.waitForFunction(() => window.ShoreQA && window.ShoreQA.ready());

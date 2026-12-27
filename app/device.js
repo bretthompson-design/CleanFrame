@@ -165,5 +165,18 @@
     try { api().launchAppControl(new window.tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service'), id, function () {}, plain); }
     catch (err) { plain(); }
   }
-  window.FrameDevice = { launch: launch, launchApp: launchApp, openUrl: openUrl, art: art, home: home, settings: settings, apps: apps, sources: sources, setSource: setSource, cancelSource: cancelSource, startService: startService };
+  /* The TV's own network addresses, for firmware that blocks an app's loopback requests. */
+  function addresses(done) {
+    var found = [], left = 0, info = window.tizen && window.tizen.systeminfo;
+    function add(value) { if (/^(\d{1,3}\.){3}\d{1,3}$/.test(value || '') && value !== '0.0.0.0' && found.indexOf(value) < 0) found.push(value); }
+    function one() { if (--left === 0) done(found); }
+    try { if (window.webapis && window.webapis.network) add(window.webapis.network.getIp()); } catch (err) { /* unavailable */ }
+    if (!info) { done(found); return; }
+    ['WIFI_NETWORK', 'ETHERNET_NETWORK'].forEach(function (name) {
+      left++;
+      try { info.getPropertyValue(name, function (value) { add(value && value.ipAddress); one(); }, one); }
+      catch (err) { setTimeout(one, 0); }
+    });
+  }
+  window.FrameDevice = { launch: launch, launchApp: launchApp, openUrl: openUrl, art: art, home: home, settings: settings, apps: apps, sources: sources, setSource: setSource, cancelSource: cancelSource, startService: startService, addresses: addresses };
 }());
