@@ -17,6 +17,7 @@ var fs = require('fs');
 var path = require('path');
 var os = require('os');
 var crypto = require('crypto');
+var calendar = require('./calendar.js');
 
 var PORT = 8793;
 var MAX_PHOTOS = 40;
@@ -68,7 +69,8 @@ function create(options) {
   var port = options.port === undefined ? PORT : options.port;
   var packageId = options.packageId || 'nClrkHome1';
   var allowedOrigin = options.origin || null;   // preview and tests only
-  var dataDir = null, state = { code: null, sessions: [], photos: [] }, server = null;
+  var dataDir = null, state = { code: null, sessions: [], photos: [], calendars: [] }, server = null;
+  var agenda = { events: [], at: 0, busy: false, failed: 0, offset: 0 };
   var failures = 0, lockedUntil = 0, page = null, sockets = [];
 
   function chooseDataDir() {
@@ -99,6 +101,7 @@ function create(options) {
       if (saved && typeof saved === 'object') {
         if (/^\d{6}$/.test(saved.code)) state.code = saved.code;
         if (Array.isArray(saved.sessions)) state.sessions = saved.sessions.filter(function (s) { return /^[0-9a-f]{64}$/.test(s); }).slice(-20);
+        if (Array.isArray(saved.calendars)) state.calendars = saved.calendars.map(calendar.allowed).filter(Boolean).slice(0, 4);
         if (Array.isArray(saved.photos)) state.photos = saved.photos.filter(function (p) {
           return p && /^u-[a-z0-9]{10}$/.test(p.id) && fs.existsSync(path.join(dataDir, p.id + '.jpg'));
         }).map(function (p) { var m = cleanMeta(p); return { id: p.id, name: cleanName(p.name), tone: m.tone, ut: m.ut, frostVeil: m.frostVeil }; });
@@ -140,13 +143,25 @@ function create(options) {
       try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { send(res, 400, { error: 'Bad request.' }); }
     });
   }
+  // Calendar events are read in the background and served from memory; the TV app says which zone it is in.
+  function refreshAgenda(offset, force) {
+    if (isFinite(offset)) agenda.offset = offset;
+    if (agenda.busy || (!force && Date.now() - agenda.at < 15 * 60000)) return;
+    if (!state.calendars.length) { agenda.events = []; agenda.at = Date.now(); agenda.failed = 0; return; }
+    agenda.busy = true;
+    (options.calendar || calendar).upcoming(state.calendars, Date.now(), agenda.offset, function (events, failed) {
+      agenda.busy = false; agenda.at = Date.now(); agenda.failed = failed;
+      if (failed < state.calendars.length || !agenda.events.length) agenda.events = events;
+    });
+  }
+  function currentEvents() { var now = Date.now(); return agenda.events.filter(function (e) { return e.start + (e.allDay ? 86400000 : 3600000) > now; }).slice(0, 3); }
   function tvPhotos() { return state.photos.map(function (p) { return { id: p.id, name: p.name, tone: p.tone, ut: p.ut, frostVeil: p.frostVeil }; }); }
   function removeFiles(id) {
     Object.keys(FILES).forEach(function (kind) { try { fs.unlinkSync(path.join(dataDir, id + FILES[kind] + '.jpg')); } catch (e) { /* already gone */ } });
   }
 
   function handle(req, res) {
-    var remote = req.socket.remoteAddress, local = sameMachine(req.socket), url = String(req.url || '').split('?')[0], origin = req.headers.origin, match;
+    var remote = req.socket.remoteAddress, local = sameMachine(req.socket), url = String(req.url || '').split('?')[0], zone = /[?&]tz=(-?\d{1,4})\b/.exec(String(req.url || '')), origin = req.headers.origin, match;
     var host = String(req.headers.host || '').replace(/:\d+$/, '');
     if (!local && !privateAddress(remote)) { req.socket.destroy(); return; }
     // An address by number only: a hostile site cannot point its own name here.
@@ -163,9 +178,10 @@ function create(options) {
         setTimeout(function () { stop(); if (options.exitOnStop) process.exit(0); }, 100);
         return;
       }
+      refreshAgenda(zone ? Number(zone[1]) : NaN);
       var addresses = options.addresses || lanAddresses(), own = bare(req.socket.localAddress);
       if (!addresses.length && own && !loopback(req.socket.localAddress)) addresses = [own];
-      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: addresses, max: MAX_PHOTOS, photos: tvPhotos() }, null, cors);
+      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: addresses, max: MAX_PHOTOS, photos: tvPhotos(), events: currentEvents() }, null, cors);
     }
     match = /^\/p\/(u-[a-z0-9]{10})(|-thumb|-panel|-field-blur|-field-frost|-field-clear|-study-soft)\.jpg$/.exec(url);
     if (match) {
@@ -221,6 +237,17 @@ function create(options) {
           return send(res, 507, { error: 'The TV could not save the photo. Its storage may be full.' });
         }
         send(res, 200, { ok: true, id: id, photos: tvPhotos() });
+      });
+    }
+    if (url === '/api/calendar' && req.method === 'GET') return send(res, 200, { count: state.calendars.length, failed: agenda.failed, checked: agenda.at, events: currentEvents() });
+    if (url === '/api/calendar' && req.method === 'POST') {
+      return readBody(req, res, function (body) {
+        var given = Array.isArray(body.addresses) ? body.addresses.filter(function (a) { return String(a || '').trim(); }) : [], good = given.map(calendar.allowed).filter(Boolean);
+        if (good.length !== given.length || good.length > 4) return send(res, 400, { error: 'Use up to four secret iCal addresses from Google, iCloud or Outlook (they start with https and end in .ics).' });
+        state.calendars = good; agenda.events = [];
+        try { save(); } catch (e) { return send(res, 507, { error: 'The TV could not save that.' }); }
+        refreshAgenda(NaN, true);
+        send(res, 200, { ok: true, count: good.length });
       });
     }
     match = /^\/api\/photos\/(u-[a-z0-9]{10})$/.exec(url);

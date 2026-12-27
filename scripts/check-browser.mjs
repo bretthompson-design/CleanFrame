@@ -893,6 +893,8 @@ try {
     await nav('right','ok','back');
     check('Clock opens from the header and returns to its button', (await state()).focusAction === 'settings.group.clock');
     await nav('right','ok','back');
+    check('Evening opens from the header and returns to its button', (await state()).focusAction === 'settings.group.evening');
+    await nav('right','ok','back');
     check('Art Mode timer opens from the header and returns to its button', (await state()).focusAction === 'settings.group.artmode');
     await nav('right','ok','back');
     check('Samsung returns to its header button', (await state()).focusAction === 'settings.group.samsung');

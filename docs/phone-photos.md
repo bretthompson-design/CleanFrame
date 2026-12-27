@@ -6,7 +6,7 @@ The package carries a small web service (`app/service/index.js`, declared as
 `<tizen:service>` in `app/config.xml`). Home starts it, and it serves one page
 on the home network at port 8793.
 
-- On the TV: Settings, Photos from phone shows the address and a six-digit code.
+- On the TV: Settings, Phone shows the address and a six-digit code.
 - On the phone: open the address, enter the code once, choose a photo, drag to
   position it, Send to TV. The photo then appears at the end of the Wallpaper
   list and joins rotation.
@@ -32,3 +32,18 @@ service treats a connection from its own address as the TV app. That fallback
 is not yet confirmed on the TV.
 
 Checks: `pnpm check:photos` (add a folder argument to keep screenshots).
+
+## Calendar, alerts and evening lights
+
+- Calendar: paste up to four secret iCal addresses (Google, iCloud, Outlook) on
+  the phone page. The service reads them every 15 minutes over https and Home
+  shows the next three events under the clock. Addresses stay in the service's
+  data folder on the TV and are never in the repository. Times without an
+  explicit zone are read in the TV's zone. Unverified on the TV: that the
+  service runtime can make outbound https requests.
+- Weather alerts: the most severe active National Weather Service alert for
+  the weather location shows under the date (Settings, Clock).
+- Evening lights (Settings, Evening, off by default): once an evening, while
+  Home is showing between 8 and 11 pm, sets the Hue scene last chosen from the
+  Lights tile.
+- Choosing several photos at once on the phone adds them all, centered.

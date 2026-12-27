@@ -12,7 +12,10 @@ const data = mkdtempSync(tmpdir() + '/cleanframe-photos-');
 let passed = 0, failed = 0;
 const check = (ok, name, detail = '') => { if (ok) passed++; else { failed++; console.log('FAIL ' + name + (detail ? ' (' + detail + ')' : '')); } };
 const preview = await openPreview();
-const create = port => require(root + 'app/service/index.js').create({ port, host: '127.0.0.1', dataDir: data, origin: preview.baseURL, addresses: ['192.168.0.50'] });
+// Calendar feeds are stubbed: one timed event in two hours and one all-day event tomorrow.
+const feed = { allowed: require(root + 'app/service/calendar.js').allowed, upcoming: (addresses, from, offset, done) => done([
+  { title: 'Dentist', start: from + 60000, allDay: false }, { title: 'Trash night', start: new Date(new Date().setHours(24, 0, 0, 0)).getTime(), allDay: true }], 0) };
+const create = port => require(root + 'app/service/index.js').create({ port, host: '127.0.0.1', dataDir: data, origin: preview.baseURL, addresses: ['192.168.0.50'], calendar: feed });
 let service = create(0);
 const port = await new Promise((resolve, reject) => service.start((error, value) => error ? reject(error) : resolve(value)));
 const base = 'http://127.0.0.1:' + port;
@@ -23,6 +26,17 @@ try {
   check((await fetch(base + '/api/tv', { headers: { Origin: 'http://example.com' } })).status === 403, 'Another website cannot read the code');
   check((await fetch(base + '/api/photos')).status === 401, 'The photo list needs the code');
   check((await fetch(base + '/api/login', { method: 'POST', body: '{"code":"' + tv.code + '"}' })).status === 403, 'Changes need the page header');
+
+  // Calendar reading: a one-off, a weekly repeat with a skipped date, yearly and monthly all-day repeats, and past events.
+  const cal = require(root + 'app/service/calendar.js');
+  const ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:a', 'SUMMARY:Dentist\\, Bret', 'DTSTART;TZID=America/New_York:20261228T150000', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:b', 'SUMMARY:Trash night', 'DTSTART;TZID=America/New_York:20260105T190000', 'RRULE:FREQ=WEEKLY;BYDAY=MO,TH', 'EXDATE;TZID=America/New_York:20261228T190000', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:c', 'SUMMARY:Birthday', 'DTSTART;VALUE=DATE:20200102', 'RRULE:FREQ=YEARLY', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:d', 'SUMMARY:Old', 'DTSTART:20200101T100000Z', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:f', 'SUMMARY:Ended', 'DTSTART:20261201T140000Z', 'RRULE:FREQ=DAILY;UNTIL=20261215T000000Z', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const read = cal.parse(ics, Date.UTC(2026, 11, 27, 5), -300).sort((a, b) => a.start - b.start).map(e => new Date(e.start - 300 * 60000).toISOString().slice(0, 16) + ' ' + e.title);
+  check(JSON.stringify(read) === JSON.stringify(['2026-12-28T15:00 Dentist, Bret', '2026-12-31T19:00 Trash night', '2027-01-02T00:00 Birthday']), 'Calendar repeats, skipped dates and past events are read correctly', JSON.stringify(read));
+  check(cal.allowed('https://calendar.google.com/calendar/ical/x/basic.ics') && !cal.allowed('https://example.com/a.ics') && !cal.allowed('http://calendar.google.com/a.ics'), 'Only https addresses on known calendar hosts are accepted');
 
   const phone = await preview.browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const page = await phone.newPage();
@@ -54,6 +68,19 @@ try {
   }
   check((await fetch(base + '/p/' + id + '/../state.json')).status !== 200, 'Only prepared images are served');
 
+  // Calendar addresses: only known calendar hosts over https are kept.
+  await page.fill('#cal', 'https://example.com/private.ics'); await page.click('#calsave');
+  await page.waitForFunction(() => /secret iCal/.test(document.querySelector('#calmsg').textContent));
+  check((await (await fetch(base + '/api/tv')).json()).events.length === 0, 'An unknown calendar host is refused');
+  await page.fill('#cal', 'https://calendar.google.com/calendar/ical/someone/private-0000/basic.ics'); await page.click('#calsave');
+  await page.waitForFunction(() => /Saved/.test(document.querySelector('#calmsg').textContent));
+  const events = (await (await fetch(base + '/api/tv?tz=-300')).json()).events;
+  check(events.length === 2 && events[0].title === 'Dentist', 'The TV receives the next events', JSON.stringify(events));
+  // Several photos at once are added without the positioning step.
+  await page.setInputFiles('#file', [root + 'app/assets/wallpapers/misty.jpg', root + 'app/assets/wallpapers/cove.jpg']);
+  await page.waitForFunction(() => /2 of 2 added/.test(document.querySelector('#msg').textContent), null, { timeout: 90000 });
+  check((await (await fetch(base + '/api/tv')).json()).photos.length === 3, 'Two photos chosen together are both added');
+
   const home = await preview.browser.newPage({ viewport: { width: 1920, height: 1080 } });
   home.on('pageerror', error => errors.push(error.stack.split('\n').slice(0,4).join(' ')));
   await home.goto(preview.baseURL + '/home/?night=0&photos=' + encodeURIComponent(base));
@@ -62,6 +89,9 @@ try {
   await home.waitForFunction(wanted => window.ShoreQA.ready() && window.ShoreQA.state().wallpaper === wanted, id).catch(() => {});
   const state = await home.evaluate(() => ({ ready: window.ShoreQA.ready(), photo: document.querySelector('img.photo').src, wide: document.querySelector('img.photo').naturalWidth }));
   check(state.ready && state.photo === base + '/p/' + id + '.jpg' && state.wide === 1920, 'Home shows the phone photo', JSON.stringify(state));
+  await home.waitForFunction(() => document.querySelectorAll('.cap-event').length === 2, null, { timeout: 30000 }).then(
+    () => check(true, 'Home lists the next events'), () => check(false, 'Home lists the next events'));
+  check(await home.evaluate(() => /Today\s+\d+:\d\d [ap]m/.test(document.querySelector('.cap-event').textContent) && /Tomorrow/.test(document.querySelectorAll('.cap-event')[1].textContent)), 'Events read Today with a time and Tomorrow');
   if (shots) await home.screenshot({ path: shots + '/tv-home-with-phone-photo.jpg', quality: 88 });
   await home.evaluate(() => { window.ShoreQA.scene('settings'); window.ShoreQA.activate('settings.group.phone'); });
   await home.waitForFunction(code => document.body.textContent.indexOf(code) >= 0, tv.code).then(() => check(true, 'Settings shows the code'), () => check(false, 'Settings shows the code'));
@@ -89,8 +119,7 @@ try {
   await home.reload();
   await home.waitForFunction(() => window.ShoreQA && window.ShoreQA.ready());
   check((await home.evaluate(() => document.querySelector('img.photo').src)).indexOf(id) >= 0, 'The choice survives a restart');
-  await page.click('#list .item button');
-  await page.waitForFunction(() => !document.querySelector('#list .item'));
+  for (let i = 0; i < 3; i++) { const before = await page.locator('#list .item').count(); await page.click('#list .item:last-child button'); await page.waitForFunction(n => document.querySelectorAll('#list .item').length < n, before); }
   check((await (await fetch(base + '/api/tv')).json()).photos.length === 0, 'Removing from the phone clears the TV list');
   await home.reload();
   await home.waitForFunction(() => window.ShoreQA && window.ShoreQA.ready());

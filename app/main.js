@@ -47,7 +47,7 @@
     if (/^http:\/\/[0-9a-z.]+:8793$/.test(localStorage.getItem(PHOTO_BASE_KEY) || '')) PHOTO_BASE = localStorage.getItem(PHOTO_BASE_KEY);
   } catch (err) { /* default address */ }
   var PHOTO_KEY = 'cleanframe.userwalls.v1', PHOTO_RETRY = [1500, 4000, 10000, 20000], PHOTO_REFRESH = 5 * 60 * 1000;
-  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0, photoFault = '', PHOTO_AGAIN = 30000;
+  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0, photoFault = '', PHOTO_AGAIN = 30000, photoLooks = 0;
   function isUserWall(id) { return /^u-[a-z0-9]{10}$/.test(id); }
   function userWall(p) {
     if (!p || !isUserWall(p.id)) return null;
@@ -83,7 +83,7 @@
     bg: ['dark', 'light', 'photo'], layout: ['list', 'dock', 'horizon'], apps: ['icons', 'both', 'text'], controls: ['icons', 'both', 'text'],
     focus: ['type', 'glass', 'solid'], material: ['soft', 'frost', 'tint'], title: ['below', 'above'],
     frame: ['off', 'slim', 'wide'], border: ['paper', 'sand', 'charcoal'], idle: ['off', '20', '60', '300'],
-    brightness: ['55', '70', '85', '100'], clock: ['12', '24'], date: ['on', 'off'], weather: ['forecast', 'on', 'off'], night: ['on', 'off'], phone: ['on', 'off']
+    brightness: ['55', '70', '85', '100'], clock: ['12', '24'], date: ['on', 'off'], weather: ['forecast', 'on', 'off'], night: ['on', 'off'], phone: ['on', 'off'], agenda: ['on', 'off'], alerts: ['on', 'off'], evening: ['off', 'on']
   };
   fontChoices();
   var LOOK_NAMES = { bg: 'Background', layout: 'Layout', apps: 'App display', font: 'Typography', controls: 'Home controls', focus: 'Focus', material: 'Material', frame: 'Inset', border: 'Frame colour', idle: 'Hide controls', brightness: 'Idle brightness', title: 'App name', wall: 'Wallpaper', mode: 'Rotation', phone: 'Photos from phone', clock: 'Clock', date: 'Date', weather: 'Weather', night: 'Evening dimming', art: 'Art Mode timer' };
@@ -99,6 +99,8 @@
   var SVG = {
     inputs: '<path d="M3 8h18v5l-3 4H6l-3-4Z"/><path d="M8 11.5h8"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    moon: '<path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/>',
+    alert: '<path d="M12 4.5 3.5 19h17z"/><path d="M12 10v4.5M12 17v.2"/>',
     phone: '<rect x="7.5" y="3.5" width="9" height="17" rx="2"/><path d="M11 17.5h2"/>',
     art: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.8" r="1.5"/><path d="m4.5 17.5 4.5-4.5 3 3 2.5-2.5 5 5"/>',
     apps: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
@@ -443,7 +445,7 @@
       brightness: pick(modern.brightness, LOOK_VALUES.brightness, '85'),
       apps: pick(modern.apps, LOOK_VALUES.apps, legacyList ? 'text' : 'icons'), controls: pick(modern.controls, LOOK_VALUES.controls, 'icons'),
       focus: pick(modern.focus, LOOK_VALUES.focus, legacyList ? 'type' : 'glass'), material: pick(modern.material, LOOK_VALUES.material, 'soft'),
-      clock: pick(modern.clock, LOOK_VALUES.clock, '12'), date: pick(modern.date, LOOK_VALUES.date, 'on'), weather: pick(modern.weather, LOOK_VALUES.weather, 'forecast'), night: pick(modern.night, LOOK_VALUES.night, 'on'), phone: pick(modern.phone, LOOK_VALUES.phone, 'on'),
+      clock: pick(modern.clock, LOOK_VALUES.clock, '12'), date: pick(modern.date, LOOK_VALUES.date, 'on'), weather: pick(modern.weather, LOOK_VALUES.weather, 'forecast'), night: pick(modern.night, LOOK_VALUES.night, 'on'), phone: pick(modern.phone, LOOK_VALUES.phone, 'on'), agenda: pick(modern.agenda, LOOK_VALUES.agenda, 'on'), alerts: pick(modern.alerts, LOOK_VALUES.alerts, 'on'), evening: pick(modern.evening, LOOK_VALUES.evening, 'off'),
       font: pick(modern.font, LOOK_VALUES.font, 'manrope'), wall: wall(modern.wall || s.wallpaper) ? modern.wall || s.wallpaper : WALLS[0].id,
       home: h, recent: recent, lastApp: h.indexOf(s.lastApp) >= 0 ? s.lastApp : h[0], devices: DEVICES,
       mode: pick(s.mode, MODES.map(function (m) { return m.id; }), '15'),
@@ -623,7 +625,7 @@
   }
   function addAppsRoute() { openEditor('home'); }
   function openSettings() { push({ id: 'settings', f: { id: S.settingsFocus, head: 0 } }); }
-  var GROUP_AXIS = { background: 'bg', layout: 'layout', typography: 'font', focus: 'focus', frame: 'frame', rotation: 'mode', clock: 'clock', artmode: 'art', phone: 'phone' };
+  var GROUP_AXIS = { background: 'bg', layout: 'layout', typography: 'font', focus: 'focus', frame: 'frame', rotation: 'mode', clock: 'clock', artmode: 'art', phone: 'phone', evening: 'night' };
   /* ---------- Photos from a phone ---------- */
   function photoRequest(method, name, done, base) {
     var x = new window.XMLHttpRequest(), finished = false;
@@ -656,7 +658,7 @@
     PHOTO_BASES.forEach(function (base) { if (bases.indexOf(base) < 0) bases.push(base); });
     (function next(i) {
       if (i >= bases.length) { photoFault = faults.join(', '); done(null); return; }
-      photoRequest('GET', '/api/tv', function (data) {
+      photoRequest('GET', '/api/tv?tz=' + (-new Date().getTimezoneOffset()), function (data) {
         if (!data || !data.photos) { faults.push(bases[i].replace(/^http:\/\//, '').replace(/:\d+$/, '') + ' ' + photoFault); next(i + 1); return; }
         if (PHOTO_BASE !== bases[i]) { PHOTO_BASE = bases[i]; moved = true; try { localStorage.setItem(PHOTO_BASE_KEY, PHOTO_BASE); } catch (err) { /* found again next start */ } }
         done(data, moved);
@@ -670,10 +672,12 @@
       if (S.c.phone === 'off') return;
       if (data && data.photos && data.photos.forEach) {
         photoInfo = { code: String(data.code || ''), port: Number(data.port) || 8793, addresses: data.addresses && data.addresses.join ? data.addresses : [] };
+        agendaEvents = (data.events && data.events.filter ? data.events : []).filter(function (e) { return e && typeof e.start === 'number' && typeof e.title === 'string'; });
         photoState = 'ready'; setUserWalls(data.photos);
+        if (top().id === 'home') renderCaption(top(), homeState(top()));
         // A phone photo chosen earlier could not load from the old address: load it from the new one.
         if (moved && isUserWall(S.c.wall) && wall(S.c.wall) && S.wallShown !== S.c.wall) setLook({ wall: S.c.wall }, { transient: true });
-        photoTimer = setTimeout(function () { syncPhotos(PHOTO_RETRY.length); }, PHOTO_REFRESH);
+        photoTimer = setTimeout(function () { syncPhotos(PHOTO_RETRY.length); }, photoLooks++ < 2 ? 20000 : PHOTO_REFRESH);
       } else if (attempt < PHOTO_RETRY.length) {
         photoTimer = setTimeout(function () { syncPhotos(attempt + 1); }, PHOTO_RETRY[attempt]);
         return;
@@ -1036,8 +1040,9 @@
   var SETTINGS_HEAD = [
     { key: 'editor', label: 'Apps on Home', icon: 'apps', action: 'settings.editor' },
     { key: 'clock', label: 'Clock', icon: 'clock', action: 'settings.group.clock' },
-    { key: 'artmode', label: 'Art Mode timer', icon: 'art', action: 'settings.group.artmode' },
-    { key: 'phone', label: 'Photos from phone', icon: 'phone', action: 'settings.group.phone' },
+    { key: 'evening', label: 'Evening', icon: 'moon', action: 'settings.group.evening' },
+    { key: 'artmode', label: 'Art timer', icon: 'art', action: 'settings.group.artmode' },
+    { key: 'phone', label: 'Phone', icon: 'phone', action: 'settings.group.phone' },
     { key: 'samsung', label: 'Samsung', icon: 'tv', action: 'settings.group.samsung' },
     { key: 'done', label: 'Back to Home', icon: 'home', action: 'settings.done' }
   ];
@@ -1110,7 +1115,7 @@
       return;
     }
     if (row.key === 'editor') openEditor('settings');
-    else if (row.key === 'samsung' || row.key === 'clock' || row.key === 'artmode' || row.key === 'phone') openAppearance(row.key);
+    else if (row.key === 'samsung' || row.key === 'clock' || row.key === 'artmode' || row.key === 'phone' || row.key === 'evening') openAppearance(row.key);
     else if (row.axis === 'wall') openWallpaper();
     else {
       // Open the matching row, even after visiting another option in the same panel.
@@ -1166,7 +1171,7 @@
   function choicePrefix(axis) { return axis === 'mode' ? 'rotation.' : 'choice.' + axis + '.'; }
   function choice(axis, value, disabled) {
     return { action: choicePrefix(axis) + value, axis: axis, value: value, disabled: !!disabled,
-      label: axis === 'brightness' ? value + '%' : axis === 'art' ? IDLE.filter(function (m) { return m.id === value; })[0].name : axis === 'weather' ? (value === 'forecast' ? '5-day' : value === 'on' ? 'Today' : 'Hidden') : axis === 'date' ? (value === 'on' ? 'Shown' : 'Hidden') : (axis === 'night' || axis === 'phone') ? (value === 'on' ? 'On' : 'Off') : axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
+      label: axis === 'brightness' ? value + '%' : axis === 'art' ? IDLE.filter(function (m) { return m.id === value; })[0].name : axis === 'weather' ? (value === 'forecast' ? '5-day' : value === 'on' ? 'Today' : 'Hidden') : (axis === 'date' || axis === 'agenda' || axis === 'alerts') ? (value === 'on' ? 'Shown' : 'Hidden') : axis === 'evening' ? (value === 'on' ? 'On' : 'Off') : (axis === 'night' || axis === 'phone') ? (value === 'on' ? 'On' : 'Off') : axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
   }
   function detailSections(t) {
     var flat = S.c.bg !== 'photo', inactive = !settingEnabled('material');
@@ -1203,12 +1208,19 @@
       { id: 'controls', title: 'Home controls', horizontal: true, items: options('controls', ['text', 'icons', 'both']) }
     ];
     if (t.group === 'typography') return [{ id: 'font', title: '', items: options('font', LOOK_VALUES.font) }];
-    if (t.group === 'phone') return [{ id: 'phone', title: '', horizontal: true, items: options('phone', ['on', 'off']), reason: photoReason() }];
+    if (t.group === 'phone') return [
+      { id: 'phone', title: 'Phone page', horizontal: true, items: options('phone', ['on', 'off']), reason: photoReason() },
+      { id: 'agenda', title: 'Calendar on Home', horizontal: true, items: options('agenda', ['on', 'off']), reason: 'Add your calendar on the phone page. The next three events then show under the clock.' }
+    ];
     if (t.group === 'clock') return [
       { id: 'clock', title: 'Hours', horizontal: true, items: options('clock', ['12', '24']) },
       { id: 'date', title: 'Date', horizontal: true, items: options('date', ['on', 'off']) },
       { id: 'weather', title: 'Weather', horizontal: true, items: options('weather', ['forecast', 'on', 'off']) },
-      { id: 'night', title: 'Evening dimming', horizontal: true, items: options('night', ['on', 'off']), reason: 'Dims the screen a little from 8 pm to 6 am.' }
+      { id: 'alerts', title: 'Weather alerts', horizontal: true, items: options('alerts', ['on', 'off']) }
+    ];
+    if (t.group === 'evening') return [
+      { id: 'night', title: 'Evening dimming', horizontal: true, items: options('night', ['on', 'off']), reason: 'Dims the screen a little from 8 pm to 6 am.' },
+      { id: 'evening', title: 'Evening lights', horizontal: true, items: options('evening', ['off', 'on']), reason: eveningReason() }
     ];
     if (t.group === 'focus') return [
       { id: 'focus', title: 'Focus style', horizontal: true, items: options('focus', LOOK_VALUES.focus) },
@@ -1340,6 +1352,23 @@
     openAppearance('lights'); var t = top(); t.lights = []; loadLights(t);
   }
   var HUE_ROW = 4;
+  /* Evening lights: once an evening, while Home is showing between 8 and 11 pm, set the scene last chosen in Lights. */
+  var EVENING_KEY = 'cleanframe.evening.v1', EVENING_RAN = 'cleanframe.evening.ran';
+  function eveningScene() {
+    try { var saved = JSON.parse(localStorage.getItem(EVENING_KEY) || 'null'); return saved && /^\w+$/.test(saved.gid) && /^[\w-]+$/.test(saved.scene) ? saved : null; } catch (err) { return null; }
+  }
+  function eveningReason() {
+    var saved = eveningScene();
+    if (!saved) return 'Pick a scene from the Lights tile first. That scene is then set at 8 pm while this screen is showing.';
+    return 'Sets ' + (saved.room ? saved.room + ': ' : '') + saved.name + ' at 8 pm while this screen is showing. Pick another scene in Lights to change it.';
+  }
+  function syncEvening() {
+    var now = new Date(), day = now.getFullYear() + '-' + now.getMonth() + '-' + now.getDate(), saved;
+    if (S.c.evening !== 'on' || now.getHours() < 20 || now.getHours() >= 23 || document.hidden || !hueReady()) return;
+    try { if (localStorage.getItem(EVENING_RAN) === day) return; localStorage.setItem(EVENING_RAN, day); } catch (err) { return; }
+    saved = eveningScene();
+    if (saved) hueRequest('PUT', '/groups/' + saved.gid + '/action', { scene: saved.scene }, function (err) { if (err) log('Evening lights: ' + err.message); });
+  }
   function lightsSections(t) {
     var g = null, items, chunks = [], i;
     if (!t.lights || !t.lights.length) return [{ id: 'lights', title: '', items: [{ action: 'lights.retry', label: t.loading ? 'Loading scenes…' : 'Try again', disabled: t.loading }],
@@ -1355,7 +1384,11 @@
     openAppearance('lights'); var t = top(); t.lights = parent.lights; t.hueGroup = gid; t.f.action = 'hue.off.' + gid;
   }
   function applyLights(t, item) {
-    var parts = item.action.split('.'), gid = parts[2], body = parts[1] === 'off' ? { on: false } : { scene: parts[3] };
+    var parts = item.action.split('.'), gid = parts[2], body = parts[1] === 'off' ? { on: false } : { scene: parts[3] }, room = '';
+    if (parts[1] === 'scene') {
+      (t.lights || []).forEach(function (grp) { if (grp.id === gid) room = grp.name; });
+      try { localStorage.setItem(EVENING_KEY, JSON.stringify({ gid: gid, scene: parts[3], name: item.label, room: room })); } catch (err) { /* evening lights stay as they were */ }
+    }
     perform(item.label, function (done) {
       hueRequest('PUT', '/groups/' + gid + '/action', body, function (err) { done(top() === t && !document.hidden ? err : null); });
     });
@@ -1608,7 +1641,7 @@
     });
     return n ? '<span class="cap-line cap-forecast">' + html + '</span>' : '';
   }
-  var weather = { text: '', days: [], at: 0, timer: 0, busy: false };
+  var weather = { text: '', days: [], at: 0, timer: 0, busy: false, alert: '', alertAt: 0 };
   (function () {
     try {
       var saved = JSON.parse(localStorage.getItem(WEATHER_KEY) || 'null');
@@ -1617,6 +1650,41 @@
   }());
   function weatherEnabled() { return S.c.weather !== 'off' && ((window.tizen && !window.__tv) || /[?&]weather=1/.test(window.location.search)); }
   function weatherText() { return weatherEnabled() && Date.now() - weather.at < WEATHER_STALE ? weather.text : ''; }
+  /* Active National Weather Service alert for the same place; the most severe one is named on Home. */
+  var ALERT_URL = 'https://api.weather.gov/alerts/active?point=41.134,-81.485', ALERT_RANK = ['Extreme', 'Severe', 'Moderate', 'Minor'];
+  function fetchAlert() {
+    var xhr = new window.XMLHttpRequest();
+    try {
+      xhr.open('GET', ALERT_URL, true); xhr.timeout = 10000; xhr.setRequestHeader('Accept', 'application/geo+json');
+      xhr.onload = function () {
+        var best = null, rank = 99;
+        try {
+          (JSON.parse(xhr.responseText).features || []).forEach(function (f) {
+            var p = f.properties || {}, r = ALERT_RANK.indexOf(p.severity);
+            if (p.event && p.status === 'Actual' && r >= 0 && r < rank) { rank = r; best = p; }
+          });
+        } catch (err) { return; }
+        weather.alert = best ? String(best.event).slice(0, 48) : ''; weather.alertAt = Date.now();
+        if (isSettingsDetail(top()) || top().id === 'settings') render();
+        if (top().id === 'home') renderCaption(top(), homeState(top()));
+      };
+      xhr.send();
+    } catch (err) { /* alerts are optional */ }
+  }
+  function alertText() { return weatherEnabled() && S.c.alerts !== 'off' && weather.alert && Date.now() - weather.alertAt < WEATHER_STALE ? weather.alert : ''; }
+  /* Next calendar events, read by the package's service from the addresses saved on the phone page. */
+  var agendaEvents = [];
+  function agendaHtml() {
+    var now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), html = '';
+    if (S.c.agenda === 'off' || !PHOTO_BASE || S.c.phone === 'off') return '';
+    agendaEvents.filter(function (e) { return e.start + (e.allDay ? 86400000 : 3600000) > now.getTime(); }).slice(0, 3).forEach(function (e) {
+      var d = new Date(e.start), days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - today) / 86400000), h = d.getHours(), m = d.getMinutes();
+      var day = days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : days < 7 ? DAYS[d.getDay()].slice(0, 3) : MONTHS[d.getMonth()].slice(0, 3) + ' ' + d.getDate();
+      var time = e.allDay ? '' : ' ' + (S.c.clock === '24' ? (h < 10 ? '0' : '') + h : h % 12 || 12) + ':' + (m < 10 ? '0' : '') + m + (S.c.clock === '24' ? '' : h < 12 ? ' am' : ' pm');
+      html += '<span class="cap-line cap-event"><span class="ev-when">' + day + time + '</span>' + esc(e.title) + '</span>';
+    });
+    return html;
+  }
   function fetchWeather() {
     if (weather.busy || !weatherEnabled() || typeof window.XMLHttpRequest === 'undefined') return;
     var xhr = new window.XMLHttpRequest(), done = false;
@@ -1649,6 +1717,7 @@
     clearTimeout(weather.timer); weather.timer = 0;
     if (!weatherEnabled() || document.hidden) return;
     if (Date.now() - weather.at > 14 * 60000) fetchWeather();
+    if (S.c.alerts !== 'off' && Date.now() - weather.alertAt > 14 * 60000) fetchAlert();
     weather.timer = setTimeout(syncWeather, 15 * 60000);
   }
   function clockHtml() {
@@ -1660,7 +1729,9 @@
     var html = '<span class="clock">' + clockHtml() + '</span>';
     if (S.c.date !== 'off') html += '<span class="cap-line cap-date">' + dateText() + (weatherText() ? '<span class="cap-weather">' + esc(weatherText()) + '</span>' : '') + '</span>';
     else if (weatherText()) html += '<span class="cap-line cap-date"><span class="cap-weather is-alone">' + esc(weatherText()) + '</span></span>';
+    if (alertText()) html += '<span class="cap-line cap-alert">' + icon('alert') + esc(alertText()) + '</span>';
     html += forecastHtml();
+    html += agendaHtml();
     if (S.c.layout !== 'horizon' && S.c.apps !== 'icons' && hs.items[hs.i] && (S.c.layout === 'list' ? photoLabel(hs.items[hs.i].id, false).size < 88 || photoLabel(hs.items[hs.i].id, false).ellipsis : hs.zone === 'apps' && reducedDockLabel(hs.items[hs.i].id))) html += '<span class="cap-line full-name">' + esc(app(hs.items[hs.i].id).name) + '</span>';
     setHTML(caption, html);
   }
@@ -2482,7 +2553,7 @@
   function updateClock() {
     clearTimeout(clockTimer);
     if (document.hidden) return;
-    syncNight();
+    syncNight(); syncEvening();
     if (top().id === 'home' || top().id === 'settings' || isSettingsDetail(top())) renderCaption(top(), homeState(top()));
     clockTimer = setTimeout(updateClock, 60000 - (Date.now() % 60000) + 30);
   }
