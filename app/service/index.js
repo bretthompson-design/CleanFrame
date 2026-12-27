@@ -1,0 +1,269 @@
+// Phone photo page: a small web server inside the TV app's package.
+//
+// The home screen starts this service. A phone on the home network opens
+// http://<tv address>:8793, enters the six-digit code shown on the TV, and can
+// then add or remove wallpapers. The phone prepares every image the home screen
+// needs (photo, thumbnail and the pre-blurred materials), so the TV never
+// analyses or blurs pixels.
+//
+// Callers:
+//   phone   - private-network address plus a session cookie from the code
+//   TV app  - loopback address only (/api/tv, /p/ images)
+// Everything else is refused. Old-Node syntax only: this runs in the TV's
+// service runtime as well as in Node for tests (scripts/check-photos.mjs).
+'use strict';
+var http = require('http');
+var fs = require('fs');
+var path = require('path');
+var os = require('os');
+var crypto = require('crypto');
+
+var PORT = 8793;
+var MAX_PHOTOS = 40;
+var MAX_BODY = 14 * 1024 * 1024;
+var MAX_FILE = 3 * 1024 * 1024;
+var FILES = { main: '', thumb: '-thumb', panel: '-panel', blur: '-field-blur', frost: '-field-frost', clear: '-field-clear', soft: '-study-soft' };
+var VEILS = [.12, .20, .30, .36, .44, .50];
+var COOKIE = 'cf_sid';
+var LOCK_AFTER = 5;
+var LOCK_MS = 5 * 60 * 1000;
+
+function log() {
+  try { console.log.apply(console, ['[CleanFrame.Photos]'].concat(Array.prototype.slice.call(arguments))); } catch (e) { /* never throw */ }
+}
+function sha(text) { return crypto.createHash('sha256').update(String(text)).digest('hex'); }
+function loopback(address) { return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'; }
+function privateAddress(address) {
+  var a = String(address || '').replace(/^::ffff:/, '');
+  return loopback(address) || /^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2\d|3[01])\./.test(a) || /^169\.254\./.test(a) || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe80:/i.test(a);
+}
+function lanAddresses() {
+  var out = [], all = {};
+  try { all = os.networkInterfaces() || {}; } catch (e) { /* unavailable */ }
+  Object.keys(all).forEach(function (name) {
+    (all[name] || []).forEach(function (entry) {
+      if (entry && !entry.internal && (entry.family === 'IPv4' || entry.family === 4) && privateAddress(entry.address)) out.push(entry.address);
+    });
+  });
+  return out;
+}
+function cleanName(value) {
+  return String(value === null || value === undefined ? '' : value).replace(/[\u0000-\u001f\u007f<>"&]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 32) || 'My photo';
+}
+function pick(value, allowed, fallback) { return allowed.indexOf(value) >= 0 ? value : fallback; }
+function cleanMeta(meta) {
+  meta = meta && typeof meta === 'object' ? meta : {};
+  var ut = meta.ut && typeof meta.ut === 'object' ? meta.ut : {};
+  return { tone: pick(meta.tone, ['light', 'dark'], 'light'),
+    ut: { tr: pick(ut.tr, ['light', 'mist'], 'mist'), br: pick(ut.br, ['light', 'mist'], 'mist') },
+    frostVeil: pick(Number(meta.frostVeil), VEILS, .30) };
+}
+
+function create(options) {
+  options = options || {};
+  var port = options.port === undefined ? PORT : options.port;
+  var packageId = options.packageId || 'nClrkHome1';
+  var allowedOrigin = options.origin || null;   // preview and tests only
+  var dataDir = null, state = { code: null, sessions: [], photos: [] }, server = null;
+  var failures = 0, lockedUntil = 0, page = null, sockets = [];
+
+  function chooseDataDir() {
+    var candidates = [], home = process.env.HOME, i;
+    if (options.dataDir) candidates.push(options.dataDir);
+    else {
+      candidates.push('/opt/usr/home/owner/apps_rw/' + packageId + '/data/photos');
+      if (home) candidates.push(path.join(home, 'apps_rw', packageId, 'data', 'photos'));
+    }
+    for (i = 0; i < candidates.length; i++) {
+      try {
+        mkdirs(candidates[i]);
+        fs.writeFileSync(path.join(candidates[i], '.probe'), 'ok');
+        fs.unlinkSync(path.join(candidates[i], '.probe'));
+        return candidates[i];
+      } catch (e) { log('data folder not usable: ' + candidates[i] + ' (' + e.message + ')'); }
+    }
+    return null;
+  }
+  function mkdirs(dir) {
+    if (fs.existsSync(dir)) return;
+    mkdirs(path.dirname(dir));
+    try { fs.mkdirSync(dir); } catch (e) { if (!fs.existsSync(dir)) throw e; }
+  }
+  function load() {
+    try {
+      var saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));
+      if (saved && typeof saved === 'object') {
+        if (/^\d{6}$/.test(saved.code)) state.code = saved.code;
+        if (Array.isArray(saved.sessions)) state.sessions = saved.sessions.filter(function (s) { return /^[0-9a-f]{64}$/.test(s); }).slice(-20);
+        if (Array.isArray(saved.photos)) state.photos = saved.photos.filter(function (p) {
+          return p && /^u-[a-z0-9]{10}$/.test(p.id) && fs.existsSync(path.join(dataDir, p.id + '.jpg'));
+        }).map(function (p) { var m = cleanMeta(p); return { id: p.id, name: cleanName(p.name), tone: m.tone, ut: m.ut, frostVeil: m.frostVeil }; });
+      }
+    } catch (e) { /* first run */ }
+    if (!state.code) { state.code = String(100000 + crypto.randomBytes(4).readUInt32BE(0) % 900000); save(); }
+  }
+  function save() {
+    var file = path.join(dataDir, 'state.json');
+    fs.writeFileSync(file + '.tmp', JSON.stringify(state));
+    fs.renameSync(file + '.tmp', file);
+  }
+
+  function send(res, status, body, type, extra) {
+    var headers = { 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+    Object.keys(extra || {}).forEach(function (k) { headers[k] = extra[k]; });
+    if (typeof body !== 'string' && !Buffer.isBuffer(body)) body = JSON.stringify(body);
+    res.writeHead(status, headers);
+    res.end(body);
+  }
+  function cookie(req) {
+    var parts = String(req.headers.cookie || '').split(';'), i, j;
+    for (i = 0; i < parts.length; i++) {
+      j = parts[i].indexOf('=');
+      if (j > 0 && parts[i].slice(0, j).trim() === COOKIE) return parts[i].slice(j + 1).trim();
+    }
+    return '';
+  }
+  function signedIn(req) { var value = cookie(req); return !!value && state.sessions.indexOf(sha(value)) >= 0; }
+  function readBody(req, res, done) {
+    var chunks = [], size = 0, over = false;
+    req.on('data', function (chunk) {
+      size += chunk.length;
+      if (size > MAX_BODY) { if (!over) { over = true; send(res, 413, { error: 'That photo is too large.' }); } return; }
+      chunks.push(chunk);
+    });
+    req.on('end', function () {
+      if (over) return;
+      try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { send(res, 400, { error: 'Bad request.' }); }
+    });
+  }
+  function tvPhotos() { return state.photos.map(function (p) { return { id: p.id, name: p.name, tone: p.tone, ut: p.ut, frostVeil: p.frostVeil }; }); }
+  function removeFiles(id) {
+    Object.keys(FILES).forEach(function (kind) { try { fs.unlinkSync(path.join(dataDir, id + FILES[kind] + '.jpg')); } catch (e) { /* already gone */ } });
+  }
+
+  function handle(req, res) {
+    var remote = req.socket.remoteAddress, local = loopback(remote), url = String(req.url || '').split('?')[0], origin = req.headers.origin, match;
+    var host = String(req.headers.host || '').replace(/:\d+$/, '');
+    if (!privateAddress(remote)) { req.socket.destroy(); return; }
+    // An address by number only: a hostile site cannot point its own name here.
+    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(host) && host !== 'localhost') return send(res, 400, { error: 'Open this page by the address shown on the TV.' });
+
+    // --- TV app (loopback) ---
+    if (url === '/api/tv' || url === '/api/tv/stop') {
+      // Only the installed app (not a page from a website) or the test preview may ask.
+      if (!local || (origin && /^https?:/i.test(origin) && origin !== allowedOrigin)) return send(res, 403, { error: 'Not available.' });
+      var cors = origin ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
+      if (url === '/api/tv/stop') {
+        if (req.method !== 'POST') return send(res, 405, { error: 'Not available.' }, null, cors);
+        send(res, 200, { ok: true }, null, cors);
+        setTimeout(function () { stop(); if (options.exitOnStop) process.exit(0); }, 100);
+        return;
+      }
+      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: options.addresses || lanAddresses(), max: MAX_PHOTOS, photos: tvPhotos() }, null, cors);
+    }
+    match = /^\/p\/(u-[a-z0-9]{10})(|-thumb|-panel|-field-blur|-field-frost|-field-clear|-study-soft)\.jpg$/.exec(url);
+    if (match) {
+      if (req.method !== 'GET' || (!local && !signedIn(req))) return send(res, 403, { error: 'Not available.' });
+      return fs.readFile(path.join(dataDir, match[1] + match[2] + '.jpg'), function (error, data) {
+        if (error) return send(res, 404, { error: 'Not found.' });
+        send(res, 200, data, 'image/jpeg', { 'Cache-Control': 'private, max-age=31536000, immutable' });
+      });
+    }
+
+    // --- phone ---
+    if (url === '/' && req.method === 'GET') {
+      if (!page) page = fs.readFileSync(path.join(__dirname, 'phone.html'));
+      return send(res, 200, page, 'text/html; charset=utf-8', { 'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' });
+    }
+    if (url.indexOf('/api/') !== 0) return send(res, 404, { error: 'Not found.' });
+    // Changes need a header that another site cannot add without permission.
+    if (req.method !== 'GET' && req.headers['x-cleanframe'] !== '1') return send(res, 403, { error: 'Not available.' });
+    if (url === '/api/login' && req.method === 'POST') {
+      return readBody(req, res, function (body) {
+        if (Date.now() < lockedUntil) return send(res, 429, { error: 'Too many wrong codes. Try again in a few minutes.' });
+        if (String(body.code || '').replace(/\D/g, '') !== state.code) {
+          if (++failures >= LOCK_AFTER) { failures = 0; lockedUntil = Date.now() + LOCK_MS; }
+          return send(res, 401, { error: 'That code does not match the one on the TV.' });
+        }
+        failures = 0;
+        var token = crypto.randomBytes(32).toString('hex');
+        state.sessions.push(sha(token)); state.sessions = state.sessions.slice(-20); save();
+        send(res, 200, { ok: true }, null, { 'Set-Cookie': COOKIE + '=' + token + '; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict' });
+      });
+    }
+    if (!signedIn(req)) return send(res, 401, { error: 'Enter the code shown on the TV.' });
+    if (url === '/api/photos' && req.method === 'GET') return send(res, 200, { max: MAX_PHOTOS, photos: tvPhotos() });
+    if (url === '/api/photos' && req.method === 'POST') {
+      return readBody(req, res, function (body) {
+        var files = body.files && typeof body.files === 'object' ? body.files : {}, kinds = Object.keys(FILES), buffers = {}, i, data, id, meta;
+        if (state.photos.length >= MAX_PHOTOS) return send(res, 409, { error: 'The TV already has ' + MAX_PHOTOS + ' photos. Remove one first.' });
+        for (i = 0; i < kinds.length; i++) {
+          data = typeof files[kinds[i]] === 'string' ? Buffer.from(files[kinds[i]], 'base64') : null;
+          if (!data || data.length < 200 || data.length > MAX_FILE || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return send(res, 400, { error: 'The photo did not arrive complete. Try again.' });
+          buffers[kinds[i]] = data;
+        }
+        id = 'u-' + crypto.randomBytes(8).toString('hex').slice(0, 10);
+        try {
+          kinds.forEach(function (kind) { fs.writeFileSync(path.join(dataDir, id + FILES[kind] + '.jpg'), buffers[kind]); });
+          meta = cleanMeta(body.meta);
+          state.photos.push({ id: id, name: cleanName(body.name), tone: meta.tone, ut: meta.ut, frostVeil: meta.frostVeil });
+          save();
+        } catch (e) {
+          removeFiles(id);
+          state.photos = state.photos.filter(function (p) { return p.id !== id; });
+          log('save failed: ' + e.message);
+          return send(res, 507, { error: 'The TV could not save the photo. Its storage may be full.' });
+        }
+        send(res, 200, { ok: true, id: id, photos: tvPhotos() });
+      });
+    }
+    match = /^\/api\/photos\/(u-[a-z0-9]{10})$/.exec(url);
+    if (match && req.method === 'DELETE') {
+      state.photos = state.photos.filter(function (p) { return p.id !== match[1]; });
+      try { save(); } catch (e) { log('save failed: ' + e.message); }
+      removeFiles(match[1]);
+      return send(res, 200, { ok: true, photos: tvPhotos() });
+    }
+    send(res, 404, { error: 'Not found.' });
+  }
+
+  function start(done) {
+    if (server) return done && done(null, server.address().port);
+    dataDir = chooseDataDir();
+    if (!dataDir) return done && done(new Error('No folder to keep photos in'));
+    try { load(); } catch (e) { return done && done(e); }
+    var s = http.createServer(function (req, res) {
+      try { handle(req, res); } catch (e) { log('request failed: ' + (e && e.stack || e)); try { send(res, 500, { error: 'Something went wrong on the TV.' }); } catch (ignore) { /* closed */ } }
+    });
+    s.timeout = 120000;
+    s.on('connection', function (socket) { sockets.push(socket); socket.on('close', function () { var i = sockets.indexOf(socket); if (i >= 0) sockets.splice(i, 1); }); });
+    s.on('error', function (e) { log('server: ' + e.message); if (!server && done) { var cb = done; done = null; cb(e); } });
+    s.listen(port, options.host || '0.0.0.0', function () { server = s; log('listening on ' + s.address().port + ', data in ' + dataDir); if (done) { var cb = done; done = null; cb(null, s.address().port); } });
+  }
+  function stop() {
+    var s = server; server = null;
+    if (s) try { s.close(); } catch (e) { /* closed */ }
+    sockets.slice().forEach(function (socket) { try { socket.destroy(); } catch (e) { /* closed */ } });
+  }
+  return { start: start, stop: stop };
+}
+
+// --- TV service entry points ---
+var running = null, starting = false;
+function packageFromManifest() {
+  try { return /<tizen:application\b[^>]*\bpackage\s*=\s*["']([A-Za-z0-9]{10})["']/.exec(fs.readFileSync(path.join(__dirname, '..', 'config.xml'), 'utf8'))[1]; } catch (e) { return undefined; }
+}
+function startOnTv() {
+  if (running || starting) return;
+  starting = true;
+  try {
+    var service = create({ packageId: packageFromManifest(), exitOnStop: true });
+    service.start(function (error) { starting = false; if (error) log('start failed: ' + error.message); else running = service; });
+  } catch (e) { starting = false; log('fatal: ' + (e && e.stack || e)); }
+}
+function stopOnTv() { var s = running; running = null; if (s) s.stop(); }
+module.exports.onStart = startOnTv;
+module.exports.onRequest = startOnTv;
+module.exports.onStop = stopOnTv;
+module.exports.onExit = stopOnTv;
+module.exports.create = create;

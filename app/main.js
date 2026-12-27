@@ -36,6 +36,23 @@
   var WALLS = window.CleanFrameWallpapers || [{ id: 'misty', name: 'Misty coast', tone: 'light', ut: { tr: 'mist', br: 'mist' }, frostVeil: .20 }];
   var ADAPTIVE_INK = window.CleanFrameAdaptiveInk || {};
   WALLS.forEach(function (w) { w.ut = w.ut || { tr: 'light', br: 'light' }; w.frostVeil = w.frostVeil || .12; });
+  /* Photos added from a phone. The package's own service (app/service) keeps and serves them;
+     the last known list is cached so a saved choice is valid before the service answers. */
+  var PHOTO_QUERY = /[?&]photos=([^&]+)/.exec(window.location.search);
+  var PHOTO_BASE = PHOTO_QUERY ? (PHOTO_QUERY[1] === 'off' ? '' : decodeURIComponent(PHOTO_QUERY[1])) : window.tizen ? 'http://127.0.0.1:8793' : '';
+  var PHOTO_KEY = 'cleanframe.userwalls.v1', PHOTO_RETRY = [1500, 4000, 10000, 20000], PHOTO_REFRESH = 5 * 60 * 1000;
+  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0;
+  function isUserWall(id) { return /^u-[a-z0-9]{10}$/.test(id); }
+  function userWall(p) {
+    if (!p || !isUserWall(p.id)) return null;
+    var ut = p.ut || {};
+    return { id: p.id, name: String(p.name || 'My photo').slice(0, 32), tone: p.tone === 'dark' ? 'dark' : 'light', user: true,
+      ut: { tr: ut.tr === 'light' ? 'light' : 'mist', br: ut.br === 'light' ? 'light' : 'mist' }, frostVeil: [.12, .20, .30, .36, .44, .50].indexOf(p.frostVeil) >= 0 ? p.frostVeil : .30 };
+  }
+  if (PHOTO_BASE) try {
+    JSON.parse(localStorage.getItem(PHOTO_KEY) || '[]').forEach(function (p) { var w = userWall(p); if (w) WALLS.push(w); });
+  } catch (err) { /* no cached photos */ }
+  var WALL_IDS = WALLS.map(function (w) { return w.id; });
   var MODES = [
     { id: 'fixed', name: 'Fixed', min: 0 }, { id: 'open', name: 'Each time Home opens', min: 0 },
     { id: '5', name: 'Every 5 minutes', min: 5 }, { id: '15', name: 'Every 15 minutes', min: 15 },
@@ -60,10 +77,10 @@
     bg: ['dark', 'light', 'photo'], layout: ['list', 'dock', 'horizon'], apps: ['icons', 'both', 'text'], controls: ['icons', 'both', 'text'],
     focus: ['type', 'glass', 'solid'], material: ['soft', 'frost', 'tint'], title: ['below', 'above'],
     frame: ['off', 'slim', 'wide'], border: ['paper', 'sand', 'charcoal'], idle: ['off', '20', '60', '300'],
-    brightness: ['55', '70', '85', '100'], clock: ['12', '24'], date: ['on', 'off'], weather: ['forecast', 'on', 'off'], night: ['on', 'off']
+    brightness: ['55', '70', '85', '100'], clock: ['12', '24'], date: ['on', 'off'], weather: ['forecast', 'on', 'off'], night: ['on', 'off'], phone: ['on', 'off']
   };
   fontChoices();
-  var LOOK_NAMES = { bg: 'Background', layout: 'Layout', apps: 'App display', font: 'Typography', controls: 'Home controls', focus: 'Focus', material: 'Material', frame: 'Inset', border: 'Frame colour', idle: 'Hide controls', brightness: 'Idle brightness', title: 'App name', wall: 'Wallpaper', mode: 'Rotation', clock: 'Clock', date: 'Date', weather: 'Weather', night: 'Evening dimming', art: 'Art Mode timer' };
+  var LOOK_NAMES = { bg: 'Background', layout: 'Layout', apps: 'App display', font: 'Typography', controls: 'Home controls', focus: 'Focus', material: 'Material', frame: 'Inset', border: 'Frame colour', idle: 'Hide controls', brightness: 'Idle brightness', title: 'App name', wall: 'Wallpaper', mode: 'Rotation', phone: 'Photos from phone', clock: 'Clock', date: 'Date', weather: 'Weather', night: 'Evening dimming', art: 'Art Mode timer' };
   var VALUE_NAMES = {
     dark: 'Dark', light: 'Light', photo: 'Photo', list: 'List', dock: 'Dock', horizon: 'Horizon', type: 'Type', glass: 'Glass', solid: 'Solid',
     soft: 'Soft', frost: 'Frost', tint: 'Clear tint', icons: 'Icons', both: 'Icons and text', text: 'Text', below: 'Below', above: 'Above',
@@ -76,6 +93,7 @@
   var SVG = {
     inputs: '<path d="M3 8h18v5l-3 4H6l-3-4Z"/><path d="M8 11.5h8"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    phone: '<rect x="7.5" y="3.5" width="9" height="17" rx="2"/><path d="M11 17.5h2"/>',
     art: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.8" r="1.5"/><path d="m4.5 17.5 4.5-4.5 3 3 2.5-2.5 5 5"/>',
     apps: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
     arrange: '<path d="M4 8.5h14M15 5.5l3 3-3 3M20 15.5H6M9 12.5l-3 3 3 3"/>',
@@ -419,7 +437,7 @@
       brightness: pick(modern.brightness, LOOK_VALUES.brightness, '85'),
       apps: pick(modern.apps, LOOK_VALUES.apps, legacyList ? 'text' : 'icons'), controls: pick(modern.controls, LOOK_VALUES.controls, 'icons'),
       focus: pick(modern.focus, LOOK_VALUES.focus, legacyList ? 'type' : 'glass'), material: pick(modern.material, LOOK_VALUES.material, 'soft'),
-      clock: pick(modern.clock, LOOK_VALUES.clock, '12'), date: pick(modern.date, LOOK_VALUES.date, 'on'), weather: pick(modern.weather, LOOK_VALUES.weather, 'forecast'), night: pick(modern.night, LOOK_VALUES.night, 'on'),
+      clock: pick(modern.clock, LOOK_VALUES.clock, '12'), date: pick(modern.date, LOOK_VALUES.date, 'on'), weather: pick(modern.weather, LOOK_VALUES.weather, 'forecast'), night: pick(modern.night, LOOK_VALUES.night, 'on'), phone: pick(modern.phone, LOOK_VALUES.phone, 'on'),
       font: pick(modern.font, LOOK_VALUES.font, 'manrope'), wall: wall(modern.wall || s.wallpaper) ? modern.wall || s.wallpaper : WALLS[0].id,
       home: h, recent: recent, lastApp: h.indexOf(s.lastApp) >= 0 ? s.lastApp : h[0], devices: DEVICES,
       mode: pick(s.mode, MODES.map(function (m) { return m.id; }), '15'),
@@ -599,9 +617,71 @@
   }
   function addAppsRoute() { openEditor('home'); }
   function openSettings() { push({ id: 'settings', f: { id: S.settingsFocus, head: 0 } }); }
-  var GROUP_AXIS = { background: 'bg', layout: 'layout', typography: 'font', focus: 'focus', frame: 'frame', rotation: 'mode', clock: 'clock', artmode: 'art' };
+  var GROUP_AXIS = { background: 'bg', layout: 'layout', typography: 'font', focus: 'focus', frame: 'frame', rotation: 'mode', clock: 'clock', artmode: 'art', phone: 'phone' };
+  /* ---------- Photos from a phone ---------- */
+  function photoRequest(method, name, done) {
+    var x = new window.XMLHttpRequest(), finished = false;
+    function finish(data) { if (finished) return; finished = true; done(data); }
+    try {
+      x.open(method, PHOTO_BASE + name, true); x.timeout = 4000;
+      x.onload = function () { var data = null; try { data = x.status === 200 ? JSON.parse(x.responseText) : null; } catch (err) { data = null; } finish(data); };
+      x.onerror = x.ontimeout = function () { finish(null); };
+      x.send();
+    } catch (err) { finish(null); }
+  }
+  function photoPanelOpen() { var t = top(); return t.id === 'wallpaper' || (t.id === 'appearance' && t.group === 'phone'); }
+  function setUserWalls(list) {
+    var ids = {}, changed = false, i, t = top();
+    list = list.map(userWall).filter(Boolean);
+    list.forEach(function (w) { ids[w.id] = true; if (!wall(w.id)) { WALLS.push(w); changed = true; } });
+    for (i = WALLS.length - 1; i >= BUILT_IN_WALLS; i--) if (!ids[WALLS[i].id]) { WALLS.splice(i, 1); changed = true; }
+    if (!changed) return;
+    WALL_IDS.length = 0; WALLS.forEach(function (w) { WALL_IDS.push(w.id); });
+    try { if (list.length) localStorage.setItem(PHOTO_KEY, JSON.stringify(list)); else localStorage.removeItem(PHOTO_KEY); } catch (err) { /* cache only */ }
+    if (t.failedId && !wall(t.failedId)) t.failedId = null;
+    if (t.id === 'wallpaper') { t.i = clamp(t.i, 0, WALLS.length - 1); t.top = clamp(t.top, 0, Math.max(0, WALLS.length - WALL_VISIBLE)); }
+    if (!wall(S.c.wall)) setLook({ wall: WALLS[0].id }, {});
+    else render();
+  }
+  function syncPhotos(attempt) {
+    if (!PHOTO_BASE || S.c.phone === 'off') return;
+    clearTimeout(photoTimer);
+    photoRequest('GET', '/api/tv', function (data) {
+      if (S.c.phone === 'off') return;
+      if (data && data.photos && data.photos.forEach) {
+        photoInfo = { code: String(data.code || ''), port: Number(data.port) || 8793, addresses: data.addresses && data.addresses.join ? data.addresses : [] };
+        photoState = 'ready'; setUserWalls(data.photos);
+        photoTimer = setTimeout(function () { syncPhotos(PHOTO_RETRY.length); }, PHOTO_REFRESH);
+      } else if (attempt < PHOTO_RETRY.length) {
+        photoTimer = setTimeout(function () { syncPhotos(attempt + 1); }, PHOTO_RETRY[attempt]);
+        return;
+      } else if (photoState !== 'ready') photoState = 'failed';
+      if (photoPanelOpen()) render();
+    });
+  }
+  function photoReason() {
+    if (S.c.phone === 'off') return 'Turn on to add your own wallpapers from a phone on your home Wi-Fi.';
+    if (photoState === 'ready' && photoInfo.addresses.length) return 'On your phone, open http://' + photoInfo.addresses[0] + ':' + photoInfo.port + ' and enter the code ' + photoInfo.code + '. Your photos then appear under Wallpaper.';
+    if (photoState === 'ready') return 'The TV is not on your home network, so a phone cannot reach it yet.';
+    return photoState === 'failed' ? 'The photo page did not start on this TV.' : 'Starting the photo page…';
+  }
+  /* Follows the saved choice: start the service and read its list, or stop it and drop its photos. */
+  function syncPhonePhotos() {
+    if (!PHOTO_BASE || photoApplied === S.c.phone) return;
+    photoApplied = S.c.phone;
+    clearTimeout(photoTimer);
+    if (S.c.phone === 'off') {
+      photoInfo = null; photoState = 'starting';
+      photoRequest('POST', '/api/tv/stop', function () {});
+      setTimeout(function () { setUserWalls([]); }, 0);
+    } else {
+      if (FrameDevice.startService) FrameDevice.startService('Photos');
+      photoTimer = setTimeout(function () { syncPhotos(0); }, 0);
+    }
+  }
   function openAppearance(group) {
     var axis = GROUP_AXIS[group];
+    if (group === 'phone') syncPhotos(PHOTO_RETRY.length);
     var action = S.detailFocus[group] || (axis ? choice(axis, S.c[axis]).action : 'samsung.home');
     push({ id: 'appearance', group: group, f: { action: action } });
   }
@@ -618,6 +698,7 @@
   }
   function openWallpaper() {
     var i = wallIndex(S.c.wall);
+    syncPhotos(PHOTO_RETRY.length);
     S.err = null; S.wallError = null;
     push({ id: 'wallpaper', parent: top().id === 'settings' ? 'Settings' : 'Background', i: i, top: clamp(i - 2, 0, Math.max(0, WALLS.length - WALL_VISIBLE)), f: { zone: 'photo' },
       previewTimer: 0, previewDue: null, applyPending: null, failedId: null, failedApply: false, retryBundle: null });
@@ -926,9 +1007,11 @@
     { key: 'editor', label: 'Apps on Home', icon: 'apps', action: 'settings.editor' },
     { key: 'clock', label: 'Clock', icon: 'clock', action: 'settings.group.clock' },
     { key: 'artmode', label: 'Art Mode timer', icon: 'art', action: 'settings.group.artmode' },
+    { key: 'phone', label: 'Photos from phone', icon: 'phone', action: 'settings.group.phone' },
     { key: 'samsung', label: 'Samsung', icon: 'tv', action: 'settings.group.samsung' },
     { key: 'done', label: 'Back to Home', icon: 'home', action: 'settings.done' }
   ];
+  if (!PHOTO_BASE) SETTINGS_HEAD = SETTINGS_HEAD.filter(function (row) { return row.key !== 'phone'; });
   var SETTINGS_ROWS = [
     { key: 'layout', axis: 'layout', group: 'layout' },
     { key: 'apps', axis: 'apps', group: 'layout' },
@@ -938,7 +1021,7 @@
     { key: 'focus', axis: 'focus', group: 'focus' },
     { key: 'material', axis: 'material', group: 'focus' },
     { key: 'background', axis: 'bg', group: 'background', values: ['photo', 'light', 'dark'] },
-    { key: 'wall', axis: 'wall', group: 'wallpaper', values: WALLS.map(function (w) { return w.id; }) },
+    { key: 'wall', axis: 'wall', group: 'wallpaper', values: WALL_IDS },
     { key: 'rotation', axis: 'mode', group: 'rotation', values: MODES.map(function (m) { return m.id; }) },
     { key: 'frame', axis: 'frame', group: 'frame' },
     { key: 'border', axis: 'border', group: 'frame' },
@@ -997,7 +1080,7 @@
       return;
     }
     if (row.key === 'editor') openEditor('settings');
-    else if (row.key === 'samsung' || row.key === 'clock' || row.key === 'artmode') openAppearance(row.key);
+    else if (row.key === 'samsung' || row.key === 'clock' || row.key === 'artmode' || row.key === 'phone') openAppearance(row.key);
     else if (row.axis === 'wall') openWallpaper();
     else {
       // Open the matching row, even after visiting another option in the same panel.
@@ -1053,7 +1136,7 @@
   function choicePrefix(axis) { return axis === 'mode' ? 'rotation.' : 'choice.' + axis + '.'; }
   function choice(axis, value, disabled) {
     return { action: choicePrefix(axis) + value, axis: axis, value: value, disabled: !!disabled,
-      label: axis === 'brightness' ? value + '%' : axis === 'art' ? IDLE.filter(function (m) { return m.id === value; })[0].name : axis === 'weather' ? (value === 'forecast' ? '5-day' : value === 'on' ? 'Today' : 'Hidden') : axis === 'date' ? (value === 'on' ? 'Shown' : 'Hidden') : axis === 'night' ? (value === 'on' ? 'On' : 'Off') : axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
+      label: axis === 'brightness' ? value + '%' : axis === 'art' ? IDLE.filter(function (m) { return m.id === value; })[0].name : axis === 'weather' ? (value === 'forecast' ? '5-day' : value === 'on' ? 'Today' : 'Hidden') : axis === 'date' ? (value === 'on' ? 'Shown' : 'Hidden') : (axis === 'night' || axis === 'phone') ? (value === 'on' ? 'On' : 'Off') : axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
   }
   function detailSections(t) {
     var flat = S.c.bg !== 'photo', inactive = !settingEnabled('material');
@@ -1073,7 +1156,7 @@
     }) }];
     if (t.group === 'background') return [
       { id: 'bg', title: 'Background type', items: options('bg', ['photo', 'light', 'dark']) },
-      { id: 'wall', title: 'Wallpaper', items: [{ action: 'background.wallpaper', label: wall(S.c.wall).name, thumbnail: true, disabled: flat }] },
+      { id: 'wall', title: 'Wallpaper', items: [{ action: 'background.wallpaper', label: (wall(S.c.wall) || WALLS[0]).name, thumbnail: true, disabled: flat }] },
       { id: 'rotation', title: 'Rotation', items: [{ action: 'background.rotation', label: mode().name, disabled: flat }], reason: flat ? 'Choose Photo to use wallpaper and rotation.' : '' }
     ];
     if (t.group === 'frame') return [
@@ -1090,6 +1173,7 @@
       { id: 'controls', title: 'Home controls', horizontal: true, items: options('controls', ['text', 'icons', 'both']) }
     ];
     if (t.group === 'typography') return [{ id: 'font', title: '', items: options('font', LOOK_VALUES.font) }];
+    if (t.group === 'phone') return [{ id: 'phone', title: '', horizontal: true, items: options('phone', ['on', 'off']), reason: photoReason() }];
     if (t.group === 'clock') return [
       { id: 'clock', title: 'Hours', horizontal: true, items: options('clock', ['12', '24']) },
       { id: 'date', title: 'Date', horizontal: true, items: options('date', ['on', 'off']) },
@@ -1399,7 +1483,7 @@
     return t.group === 'frame' && /^choice\.(idle|brightness)\./.test(t.f.action);
   }
   function render() {
-    var t = top(), sheet = !!V[t.id].sheet, shown = wall(S.shown ? S.shown.wall : S.c.wall), palette = ADAPTIVE_INK[shown.id];
+    var t = top(), sheet = !!V[t.id].sheet, shown = wall(S.shown ? S.shown.wall : S.c.wall) || wall(S.c.wall) || WALLS[0], palette = ADAPTIVE_INK[shown.id];
     var adaptive = applyAdaptiveInk(palette), tr = adaptive && palette.tr ? palette.tr.pol : shown.ut.tr, br = adaptive && palette.br ? palette.br.pol : shown.ut.br;
     stage.className = 'stage bg-' + S.c.bg + ' l-' + S.c.layout + ' v-' + S.variant + ' m-' + (materialApplies() ? S.c.material : 'none') + ' f-' + S.c.focus + ' a-' + S.c.apps + ' u-' + S.c.controls + ' g-' + S.geom + ' tone-' + shown.tone + ' tr-' + tr + ' br-' + br + wallClasses(shown) + inkRungClasses(palette, adaptive) + ' at-' + t.id + ' font-' + homeFont() + (homeFont() !== 'manrope' ? ' font-custom' : '') + (S.fontSwitch ? ' is-font-switch' : '') + (adaptive ? ' has-adaptive-ink adaptive-tl-' + palette.tl.pol : '') + (!adaptive && shown.clockInk ? ' has-clock-ink' : '') + (!adaptive && shown.dockClockInk ? ' has-dock-clock-ink' : '') + (registeredMaterial(shown.id) ? ' registered-material' : '') + (sheet && t.id !== 'settings' ? ' is-sheet' : '') + (t.group === 'lights' && t.hueGroup ? ' is-lights-scenes' : '') + (S.reflow ? ' is-reflow' : '')
       + (t.id === 'settings' || isSettingsDetail(t) ? ' with-preview' : '') + ' frame-' + S.c.frame + ' border-' + S.c.border + ' title-' + S.c.title;
@@ -1410,6 +1494,7 @@
     applyHomeFont();
     syncIdle();
     syncNight();
+    syncPhonePhotos();
     sceneEl.classList.toggle('idle-preview', idlePreview(t));
     if (!sheet || t.id === 'settings') renderHome(t);
     renderSheet(t, sheet);
@@ -1877,7 +1962,7 @@
     else sheetView.removeAttribute('aria-modal');
     sceneEl.setAttribute('aria-hidden', sheet || isSettingsDetail(t) ? 'true' : 'false');
     if (t.id === 'settings' || isSettingsDetail(t)) {
-      var idle = idlePreview(t), name = S.c.bg === 'photo' ? wall(S.wallShown || S.c.wall).name : VALUE_NAMES[S.c.bg];
+      var idle = idlePreview(t), name = S.c.bg === 'photo' ? (wall(S.wallShown) || wall(S.c.wall) || WALLS[0]).name : VALUE_NAMES[S.c.bg];
       if (idle) name += ' · ' + S.c.brightness + '%';
       else if (t.id === 'settings' && t.f.id === 'wall') name += ' · ' + (wallIndex(S.c.wall) + 1) + ' of ' + WALLS.length;
       // The gallery shows the artwork title and position below the picture.
@@ -1920,7 +2005,7 @@
           if (item.compact) return command(item, '<span class="setting-name">' + esc(item.label) + '</span>', 'is-compact');
           if (swatch || item.thumbnail) body += item.value === 'light' || item.value === 'dark'
             ? '<span class="setting-swatch swatch-' + item.value + '" aria-hidden="true"></span>'
-            : '<img class="setting-swatch" src="' + WP + S.c.wall + '-thumb.jpg" alt="">';
+            : '<img class="setting-swatch" src="' + wallFile(S.c.wall, '-thumb') + '" alt="">';
           if (item.mark) body += '<span class="setting-mark" aria-hidden="true">' + markHtml(item.mark, 48, 36, 32) + '</span>';
           body += '<span class="setting-copy"><span class="setting-name">' + esc(item.label) + '</span>'
             + (item.description ? '<span class="setting-description">' + esc(item.description) + '</span>' : '') + '</span>';
@@ -1949,7 +2034,7 @@
     var rows = appearanceRows.querySelector('.wallpaper-rows'), shown = wall(S.wallShown) || wall(S.c.wall), candidate = WALLS[t.i], status, note, hint;
     keyed(rows, WALLS.map(function (w) { return { key: w.id, wall: w }; }), function (row, item, i) {
       var visible = i >= t.top && i < t.top + WALL_VISIBLE, w = item.wall, image;
-      setContent(row, w.id + '|' + visible, function () { return '<span class="wallpaper-thumb">' + (visible ? '<img src="' + WP + w.id + '-thumb.jpg" alt="">' : '') + '</span><span class="setting-copy"><span class="setting-name">' + esc(w.name) + '</span></span><span class="setting-tick" aria-hidden="true"></span>'; });
+      setContent(row, w.id + '|' + visible, function () { return '<span class="wallpaper-thumb">' + (visible ? '<img src="' + wallFile(w.id, '-thumb') + '" alt="">' : '') + '</span><span class="setting-copy"><span class="setting-name">' + esc(w.name) + '</span></span><span class="setting-tick" aria-hidden="true"></span>'; });
       row.className = 'setting-choice wallpaper-choice' + (t.f.zone === 'photo' && t.i === i ? ' is-focus' : '') + (w.id === S.c.wall ? ' is-applied' : '');
       row.style.transform = 'translate3d(0,' + (i * WALL_ROW) + 'px,0)'; row.style.visibility = visible ? 'visible' : 'hidden';
       row.setAttribute('role', 'radio'); row.setAttribute('tabindex', '-1'); row.setAttribute('aria-label', w.name);
@@ -2135,7 +2220,7 @@
       }).join(''));
       keyed(el.list, SETTINGS_ROWS, function (node, row) {
         var current = settingValue(row), enabled = settingEnabled(row.axis), label = LOOK_NAMES[row.axis], value;
-        if (row.axis === 'wall') value = wall(current).name;
+        if (row.axis === 'wall') value = (wall(current) || WALLS[0]).name;
         else if (row.axis === 'mode' && current === 'open') value = 'On open';
         else if (row.axis === 'title') value = current === 'above' ? 'Above icon' : 'Below icon';
         else if (row.axis === 'idle' && current === '20') value = '20 seconds';
@@ -2169,8 +2254,10 @@
   /* ---------- Atomic appearance bundles ---------- */
   var wallToken = 0, committedBundle = null, reflowToken = 0, fontSwitchToken = 0;
   function registeredMaterial(id) { return S.c.bg === 'photo' && S.c.material === 'soft' && !!wall(id); }
-  function matSrc(id, material) { return 'assets/materials/' + id + (material === 'soft' ? '-study-soft.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
-  function fieldSrc(id, material) { return 'assets/materials/' + id + (material === 'soft' ? '-field-blur.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
+  function wallFile(id, suffix) { return (isUserWall(id) ? PHOTO_BASE + '/p/' : WP) + id + suffix + '.jpg'; }
+  function matBase(id) { return (isUserWall(id) ? PHOTO_BASE + '/p/' : 'assets/materials/') + id; }
+  function matSrc(id, material) { return matBase(id) + (material === 'soft' ? '-study-soft.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
+  function fieldSrc(id, material) { return matBase(id) + (material === 'soft' ? '-field-blur.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
   function makeImg(cls, src) { var im = document.createElement('img'); im.className = cls; im.alt = ''; im._src = src; im.src = src; return im; }
   function whenReady(im, done) {
     var fin = false, timer = setTimeout(function () { finish(!!(im.complete && im.naturalWidth)); }, document.hidden ? 20000 : 8000);
@@ -2186,7 +2273,7 @@
   function swapImg(k, im) { var old = IMG[k]; if (old === im) return; im.style.cssText = old.style.cssText; if (old.id) im.id = old.id; old.parentNode.replaceChild(im, old); IMG[k] = im; }
   function bundleKey(look) { return look.wall + '|' + look.material; }
   function loadBundle(look, token, done) {
-    var imgs = { photo: makeImg('photo', WP + look.wall + '.jpg'), bg: makeImg('sheet-bg', WP + look.wall + '-panel.jpg') }, keys, left, allOk = true;
+    var imgs = { photo: makeImg('photo', wallFile(look.wall, '')), bg: makeImg('sheet-bg', wallFile(look.wall, '-panel')) }, keys, left, allOk = true;
     imgs.mat = makeImg('mat-img', matSrc(look.wall, look.material));
     imgs.field = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
     imgs.fieldAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material));

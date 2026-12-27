@@ -12,6 +12,9 @@ identity = manifest.find('t:application', ns)
 assert identity is not None, 'Missing application identity'
 assert identity.get('package') == 'nClrkHome1', 'Keep the installed package identity stable'
 assert identity.get('id') == 'nClrkHome1.FrameHome', 'Keep the installed application ID stable'
+service = manifest.find('t:service', ns)
+assert service is not None and service.get('id') == 'nClrkHome1.Photos', 'The photo service must share the package ID'
+assert (app / service.find('t:content', ns).get('src')).is_file() and (app / 'service/phone.html').is_file(), 'Missing photo service files'
 assert manifest.get('version') == json.loads((root / 'package.json').read_text())['version'], 'Manifest/package versions differ'
 for tag in ['content', 'icon']:
     node = manifest.find('w:' + tag, ns)

@@ -14,5 +14,13 @@
   <tizen:privilege name="http://tizen.org/privilege/internet"/>
   <access origin="https://api.open-meteo.com" subdomains="false"/>
   <access origin="http://192.168.1.71" subdomains="false"/>
+  <!-- The app reads phone-added photos from its own service on the TV. -->
+  <access origin="http://127.0.0.1" subdomains="false"/>
+  <!-- Phone photo page on the home network (port 8793), started by the app. The id must share the package ID. -->
+  <tizen:service id="nClrkHome1.Photos">
+    <tizen:content src="service/index.js"/>
+    <tizen:name>Photos</tizen:name>
+    <tizen:description>CleanFrame phone photo page</tizen:description>
+  </tizen:service>
   <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable" encryption="disable" install-location="auto" hwkey-event="enable"/>
 </widget>

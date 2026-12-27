@@ -1,0 +1,31 @@
+# Photos from a phone
+
+Status: built and checked in a desktop browser only. Not yet run on a TV.
+
+The package carries a small web service (`app/service/index.js`, declared as
+`<tizen:service>` in `app/config.xml`). Home starts it, and it serves one page
+on the home network at port 8793.
+
+- On the TV: Settings, Photos from phone shows the address and a six-digit code.
+- On the phone: open the address, enter the code once, choose a photo, drag to
+  position it, Send to TV. The photo then appears at the end of the Wallpaper
+  list and joins rotation.
+- The phone prepares every image the TV displays (photo, thumbnail, panel and
+  the four materials, using the recipe in `scripts/build-materials.mjs` at
+  quarter size). The TV does no blur or pixel analysis.
+- Home caches the photo list, so a chosen photo is valid at startup. If the
+  service does not answer or a photo was removed, Home returns to a built-in
+  wallpaper.
+- Turning the setting Off stops the service and hides phone photos. The files
+  stay in the package's data folder until the app is removed.
+
+Safety: only private-network addresses are served, the page must be opened by
+numeric address, changes need the code (five wrong tries lock sign-in for five
+minutes) and the TV-only routes answer loopback alone. Traffic is plain HTTP on
+the home network. Up to 40 photos.
+
+Unverified on the TV: that the service runtime starts with a public
+certificate on this firmware, the data folder path, and the request origin the
+installed app sends. Check these first on a device.
+
+Checks: `pnpm check:photos` (add a folder argument to keep screenshots).

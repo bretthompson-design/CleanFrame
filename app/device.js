@@ -157,5 +157,13 @@
       }, function (err) { finish(failure(err)); });
     } catch (err) { finish(failure(err)); }
   }
-  window.FrameDevice = { launch: launch, launchApp: launchApp, openUrl: openUrl, art: art, home: home, settings: settings, apps: apps, sources: sources, setSource: setSource, cancelSource: cancelSource };
+  /* Starts a service of this package (the phone photo page). Failure is quiet: Home works without it. */
+  function startService(name) {
+    var id = selfId().split('.')[0] + '.' + name;
+    function plain() { try { api().launch(id, function () {}, function () {}); } catch (err) { /* unavailable */ } }
+    if (!api()) return;
+    try { api().launchAppControl(new window.tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service'), id, function () {}, plain); }
+    catch (err) { plain(); }
+  }
+  window.FrameDevice = { launch: launch, launchApp: launchApp, openUrl: openUrl, art: art, home: home, settings: settings, apps: apps, sources: sources, setSource: setSource, cancelSource: cancelSource, startService: startService };
 }());

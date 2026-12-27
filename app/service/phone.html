@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frame photos</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14171a;color:#f4f1ea;font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:20px 18px 60px}
+h1{font-size:24px;font-weight:600;margin:6px 0 4px}
+p{margin:6px 0 14px;color:#c9c4ba}
+button,.pick{display:block;width:100%;border:0;border-radius:14px;padding:15px;font:inherit;font-weight:600;background:#f4f1ea;color:#14171a;text-align:center;margin:10px 0}
+button.quiet{background:#2a2f34;color:#f4f1ea}
+button:disabled{opacity:.5}
+input[type=text],input[type=tel]{width:100%;border:1px solid #3a4046;border-radius:14px;padding:14px;font:inherit;background:#1d2125;color:#f4f1ea;margin:6px 0}
+input[type=tel]{font-size:28px;letter-spacing:8px;text-align:center}
+input[type=file]{display:none}
+#msg{min-height:24px;color:#ffcf8a}
+#crop{width:100%;border-radius:12px;display:block;touch-action:none;background:#000}
+.grid{margin:0 -5px}
+.grid:after{content:"";display:table;clear:both}
+.item{float:left;width:50%;padding:5px}
+.item img{width:100%;display:block;border-radius:10px;background:#22272b}
+.item span{display:block;font-size:14px;margin:5px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item button{margin:2px 0 6px;padding:8px;font-size:14px;border-radius:10px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Frame photos</h1>
+<section id="login" hidden>
+  <p>Enter the code shown on the TV under Settings, Photos from phone.</p>
+  <input id="code" type="tel" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="Code">
+  <button id="signin">Continue</button>
+</section>
+<section id="home" hidden>
+  <p>Add a photo and it becomes a wallpaper on the TV. Wide photos fit best.</p>
+  <label class="pick" for="file">Choose a photo</label>
+  <input id="file" type="file" accept="image/*">
+  <div id="editor" hidden>
+    <canvas id="crop" width="960" height="540"></canvas>
+    <p>Drag the picture to choose what shows.</p>
+    <input id="name" type="text" maxlength="32" placeholder="Name (optional)" aria-label="Name">
+    <button id="send">Send to TV</button>
+    <button id="cancel" class="quiet">Cancel</button>
+  </div>
+  <p id="msg" role="status"></p>
+  <h1 id="count"></h1>
+  <div id="list" class="grid"></div>
+</section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var W = 1920, H = 1080, Q = 4, QW = W / Q, QH = H / Q;
+  var $ = function (id) { return document.getElementById(id); };
+  var image = null, pos = { x: .5, y: .5 }, busy = false;
+
+  function api(method, url, body) {
+    return fetch(url, { method: method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CleanFrame': '1' }, body: body ? JSON.stringify(body) : undefined })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (data) { data.status = r.status; return data; }); });
+  }
+  function say(text) { $('msg').textContent = text || ''; }
+  function show(signed) { $('login').hidden = signed; $('home').hidden = !signed; }
+
+  function list(photos, max) {
+    var box = $('list'); box.textContent = '';
+    $('count').textContent = photos.length ? 'On the TV (' + photos.length + ' of ' + max + ')' : '';
+    photos.slice().reverse().forEach(function (p) {
+      var item = document.createElement('div'), img = document.createElement('img'), name = document.createElement('span'), del = document.createElement('button');
+      item.className = 'item'; img.src = '/p/' + p.id + '-thumb.jpg'; img.alt = ''; name.textContent = p.name;
+      del.className = 'quiet'; del.textContent = 'Remove';
+      del.addEventListener('click', function () {
+        if (!confirm('Remove "' + p.name + '" from the TV?')) return;
+        api('DELETE', '/api/photos/' + p.id).then(function (r) { if (r.photos) list(r.photos, max); else say(r.error || 'Could not remove it.'); });
+      });
+      item.appendChild(img); item.appendChild(name); item.appendChild(del); box.appendChild(item);
+    });
+  }
+  function refresh() {
+    api('GET', '/api/photos').then(function (r) {
+      if (r.status === 401) return show(false);
+      show(true); list(r.photos || [], r.max || 40);
+    }, function () { say('The TV is not answering. Check that it is on.'); });
+  }
+
+  // ---- cropping ----
+  function cover(ctx, w, h) {
+    var s = Math.max(w / image.width, h / image.height), dw = image.width * s, dh = image.height * s;
+    ctx.drawImage(image, (w - dw) * pos.x, (h - dh) * pos.y, dw, dh);
+  }
+  function drawCrop() { var c = $('crop'); cover(c.getContext('2d'), c.width, c.height); }
+  (function () {
+    var c = $('crop'), last = null;
+    c.addEventListener('pointerdown', function (e) { last = { x: e.clientX, y: e.clientY }; c.setPointerCapture(e.pointerId); });
+    c.addEventListener('pointermove', function (e) {
+      if (!last || !image) return;
+      var box = c.getBoundingClientRect(), s = Math.max(box.width / image.width, box.height / image.height);
+      var ox = image.width * s - box.width, oy = image.height * s - box.height;
+      if (ox > 1) pos.x = Math.max(0, Math.min(1, pos.x - (e.clientX - last.x) / ox));
+      if (oy > 1) pos.y = Math.max(0, Math.min(1, pos.y - (e.clientY - last.y) / oy));
+      last = { x: e.clientX, y: e.clientY }; drawCrop();
+    });
+    c.addEventListener('pointerup', function () { last = null; });
+    c.addEventListener('pointercancel', function () { last = null; });
+  })();
+  $('file').addEventListener('change', function () {
+    var file = this.files && this.files[0], im = new Image(), url;
+    if (!file) return;
+    say('');
+    url = URL.createObjectURL(file);
+    im.onload = function () {
+      image = im; pos = { x: .5, y: .5 };
+      $('name').value = file.name.replace(/\.[^.]*$/, '').replace(/[_-]+/g, ' ').slice(0, 32);
+      $('editor').hidden = false; drawCrop();
+    };
+    im.onerror = function () { say('That file could not be opened as a photo.'); };
+    im.src = url; this.value = '';
+  });
+  $('cancel').addEventListener('click', function () { image = null; $('editor').hidden = true; });
+
+  // ---- image preparation (same recipe as scripts/build-materials.mjs, done at
+  // quarter size in plain pixel maths so it works without canvas filters) ----
+  function canvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function jpeg(c, quality) { return c.toDataURL('image/jpeg', quality).split(',')[1]; }
+  function boxPass(src, dst, w, h, r, horizontal) {
+    var lines = horizontal ? h : w, n = horizontal ? w : h, step = horizontal ? 4 : w * 4, line, i, k, base, sum = [0, 0, 0], a, b, d = 2 * r + 1;
+    for (line = 0; line < lines; line++) {
+      base = horizontal ? line * w * 4 : line * 4; sum[0] = sum[1] = sum[2] = 0;
+      for (i = -r; i <= r; i++) { a = base + Math.max(0, Math.min(n - 1, i)) * step; for (k = 0; k < 3; k++) sum[k] += src[a + k]; }
+      for (i = 0; i < n; i++) {
+        a = base + i * step;
+        for (k = 0; k < 3; k++) dst[a + k] = sum[k] / d;
+        dst[a + 3] = 255;
+        a = base + Math.max(0, i - r) * step; b = base + Math.min(n - 1, i + r + 1) * step;
+        for (k = 0; k < 3; k++) sum[k] += src[b + k] - src[a + k];
+      }
+    }
+  }
+  function blur(data, w, h, sigma) {
+    // Three box passes approximate a Gaussian of the given sigma.
+    var r = Math.max(1, Math.round(Math.sqrt(sigma * sigma * 4 + 1) / 2 - .5)), a = new Float32Array(data), b = new Float32Array(data.length), i;
+    for (i = 0; i < 3; i++) { boxPass(a, b, w, h, r, true); boxPass(b, a, w, h, r, false); }
+    return a;
+  }
+  function saturate(d, s) {
+    var i, r, g, b, l;
+    for (i = 0; i < d.length; i += 4) {
+      r = d[i]; g = d[i + 1]; b = d[i + 2]; l = .213 * r + .715 * g + .072 * b;
+      d[i] = l + (r - l) * s; d[i + 1] = l + (g - l) * s; d[i + 2] = l + (b - l) * s;
+    }
+  }
+  var linear = [], v;
+  for (v = 0; v < 256; v++) linear.push(v / 255 <= .04045 ? v / 255 / 12.92 : Math.pow((v / 255 + .055) / 1.055, 2.4));
+  function encode(x) { return 255 * (x <= .0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - .055); }
+  function lin(x) { return linear[Math.max(0, Math.min(255, Math.round(x)))]; }
+  function softClip(d) {
+    var i, r, g, b, l, ratio;
+    for (i = 0; i < d.length; i += 4) {
+      r = lin(d[i]); g = lin(d[i + 1]); b = lin(d[i + 2]); l = .2126 * r + .7152 * g + .0722 * b;
+      if (l > .82) { ratio = (.82 + .4 * (l - .82)) / l; d[i] = encode(r * ratio); d[i + 1] = encode(g * ratio); d[i + 2] = encode(b * ratio); }
+    }
+  }
+  function full(floats, w, h) {
+    var small = canvas(w, h), sc = small.getContext('2d'), px = sc.createImageData(w, h), out = canvas(W, H), oc = out.getContext('2d');
+    px.data.set(floats); sc.putImageData(px, 0, 0);
+    oc.imageSmoothingEnabled = true; oc.imageSmoothingQuality = 'high'; oc.drawImage(small, 0, 0, W, H);
+    return out;
+  }
+  function luma(d, w, x0, y0, x1, y1) {
+    var sum = 0, n = 0, x, y, i;
+    for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) { i = (y * w + x) * 4; sum += .2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]; n++; }
+    return sum / n;
+  }
+  function prepare() {
+    var photo = canvas(W, H), pc = photo.getContext('2d'), files = {}, small, sd, c, d, frost, half, mean, count, x, y, i, k, lumas, high, tint, all, sx, grad, meta;
+    pc.fillStyle = '#000'; pc.fillRect(0, 0, W, H); cover(pc, W, H);
+    files.main = jpeg(photo, .9);
+    c = canvas(512, 288); c.getContext('2d').drawImage(photo, 0, 0, 512, 288); files.thumb = jpeg(c, .82);
+    small = canvas(QW, QH); sx = small.getContext('2d'); sx.drawImage(photo, 0, 0, QW, QH);
+    sd = sx.getImageData(0, 0, QW, QH).data;
+
+    d = blur(sd, QW, QH, 28 / Q); saturate(d, .92); softClip(d); files.blur = jpeg(full(d, QW, QH), .82);
+    d = blur(sd, QW, QH, 42 / Q); saturate(d, .92); softClip(d); frost = full(d, QW, QH); files.frost = jpeg(frost, .82);
+    c = canvas(320, 180); c.getContext('2d').drawImage(frost, 0, 0, 320, 180); files.panel = jpeg(c, .85);
+    // Clear: a very light softening, from a half-size copy.
+    half = canvas(W / 2, H / 2); half.getContext('2d').drawImage(photo, 0, 0, W / 2, H / 2);
+    c = canvas(W, H); c.getContext('2d').drawImage(half, 0, 0, W, H); files.clear = jpeg(c, .86);
+
+    // Soft: darker, low-detail dock material.
+    c = canvas(QW, QH); x = c.getContext('2d'); x.drawImage(small, 0, 0);
+    grad = x.createLinearGradient(0, 560 / Q, 0, QH);
+    grad.addColorStop(0, 'rgba(4,10,12,0)'); grad.addColorStop(.7, 'rgba(4,10,12,.42)'); grad.addColorStop(1, 'rgba(4,10,12,.52)');
+    x.fillStyle = grad; x.fillRect(0, 560 / Q, QW, 520 / Q);
+    d = blur(x.getImageData(0, 0, QW, QH).data, QW, QH, 14 / Q); saturate(d, 1.12);
+    mean = [0, 0, 0]; count = 0;
+    for (y = 169; y < 227; y++) for (x = 24; x < 456; x++) { i = (y * QW + x) * 4; for (k = 0; k < 3; k++) mean[k] += d[i + k]; count++; }
+    for (k = 0; k < 3; k++) mean[k] /= count;
+    for (i = 0; i < d.length; i += 4) for (k = 0; k < 3; k++) d[i + k] = Math.max(0, Math.min(255, d[i + k])) * .65 + mean[k] * .35;
+    lumas = [];
+    for (y = 180; y < 227; y++) for (x = 28; x < 452; x++) { i = (y * QW + x) * 4; lumas.push(.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]); }
+    lumas.sort(function (a, b) { return a - b; });
+    high = lumas[Math.floor(lumas.length * .95)];
+    tint = Math.max(.28, Math.min(.6, (high - 94) / (high - 8.87)));
+    if (!(tint >= .28)) tint = .28;
+    c = full(d, QW, QH); x = c.getContext('2d'); x.fillStyle = 'rgba(4,10,12,' + tint + ')'; x.fillRect(0, 0, W, H);
+    files.soft = jpeg(c, .9);
+
+    // How strongly the TV shades its text areas over this photo.
+    all = luma(sd, QW, 0, 0, QW, QH);
+    meta = { tone: all >= 110 ? 'light' : 'dark',
+      ut: { tr: luma(sd, QW, 325, 0, QW, 55) >= 100 ? 'mist' : 'light', br: luma(sd, QW, 325, 215, QW, QH) >= 90 ? 'mist' : 'light' },
+      frostVeil: all < 90 ? .12 : all < 125 ? .2 : all < 150 ? .3 : .44 };
+    return { files: files, meta: meta };
+  }
+
+  $('send').addEventListener('click', function () {
+    if (busy || !image) return;
+    busy = true; $('send').disabled = true; say('Preparing the photo…');
+    setTimeout(function () {
+      var out;
+      try { out = prepare(); } catch (e) { busy = false; $('send').disabled = false; say('This phone could not prepare the photo. Try a smaller one.'); return; }
+      say('Sending to the TV…');
+      api('POST', '/api/photos', { name: $('name').value, meta: out.meta, files: out.files }).then(function (r) {
+        busy = false; $('send').disabled = false;
+        if (r.status === 401) return show(false);
+        if (!r.ok) return say(r.error || 'The TV did not accept the photo.');
+        image = null; $('editor').hidden = true; list(r.photos, 40);
+        say('Added. On the TV, open Settings, then Wallpaper, to pick it.');
+      }, function () { busy = false; $('send').disabled = false; say('The TV is not answering. Check that it is on.'); });
+    }, 60);
+  });
+  $('signin').addEventListener('click', function () {
+    api('POST', '/api/login', { code: $('code').value }).then(function (r) {
+      if (r.ok) { $('code').value = ''; refresh(); } else alert(r.error || 'Could not sign in.');
+    }, function () { alert('The TV is not answering.'); });
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>

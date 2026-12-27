@@ -1,6 +1,7 @@
 // Development only: check ES5 grammar and common runtime mistakes.
 export default [{
   files: ['app/**/*.js'],
+  ignores: ['app/service/**'],
   languageOptions: {
     ecmaVersion: 5,
     sourceType: 'script',
@@ -28,4 +29,13 @@ export default [{
     'valid-typeof': 'error',
     eqeqeq: ['error', 'always']
   }
+}, {
+  // The phone photo service runs in the TV's Node-style service runtime.
+  files: ['app/service/**/*.js'],
+  languageOptions: {
+    ecmaVersion: 5,
+    sourceType: 'commonjs',
+    globals: { require: 'readonly', module: 'writable', process: 'readonly', Buffer: 'readonly', __dirname: 'readonly', console: 'readonly', setTimeout: 'readonly' }
+  },
+  rules: { 'no-undef': 'error', 'no-unused-vars': ['error', { args: 'none', caughtErrors: 'none' }], eqeqeq: ['error', 'always'] }
 }];

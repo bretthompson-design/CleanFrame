@@ -37,6 +37,9 @@ def override_identity(data, identity):
         if count != 1:
             raise ValueError('Expected one ' + attribute + ' attribute in the application tag.')
     result = data[:tags[0].start()] + tag + data[tags[0].end():]
+    # A packaged service must carry the same package ID as the application.
+    result = re.sub(rb'(<tizen:service\b[^>]*?\bid\s*=\s*[\"\'])[A-Za-z0-9]{10}\.',
+                    lambda match: match[1] + identity['package_id'].encode() + b'.', result)
     if manifest_identity(result) != identity:
         raise ValueError('Manifest identity override could not be verified.')
     return result

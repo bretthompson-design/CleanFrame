@@ -131,7 +131,7 @@ async function page(options = {}, setup) {
   await current.addInitScript(installHarness, { mock: true, catalog: CATALOG, minuteMs: 60000, seed: baseline(), ...options });
   if (setup) await setup(current);
   // Evening dimming follows the wall clock; keep it out of checks that measure the idle shade.
-  await current.goto(preview.baseURL + '/home/?night=0', { waitUntil: options.settleNetwork === false ? 'domcontentloaded' : 'load' });
+  await current.goto(preview.baseURL + '/home/?night=0&photos=off', { waitUntil: options.settleNetwork === false ? 'domcontentloaded' : 'load' });
   if (options.waitReady !== false) await ready();
   if (options.settleNetwork !== false) await current.waitForLoadState('networkidle');
   return current;
