@@ -1,0 +1,11 @@
+{
+  "tv_ip": "TV_IP_ADDRESS",
+  "sdk_tools": "C:\\tizen-studio\\tools",
+  "profile": "YOUR_CERTIFICATE_PROFILE",
+  "package_id": "YOUR_SDK_GENERATED_PACKAGE_ID",
+  "app_id": "YOUR_SDK_GENERATED_PACKAGE_ID.FrameHome",
+  "hue_key_file": null,
+  "smartthings_device_id": "SMARTTHINGS_DEVICE_ID_OF_THE_TV",
+  "smartthings_location_id": "SMARTTHINGS_LOCATION_ID",
+  "return_from": ["HEPsqFNie0.tvplusstandalone", "com.samsung.tv.csfs"]
+}
