@@ -15,7 +15,12 @@ const preview = await openPreview();
 // Calendar feeds are stubbed: one timed event in two hours and one all-day event tomorrow.
 const feed = { allowed: require(root + 'app/service/calendar.js').allowed, upcoming: (addresses, from, offset, done) => done([
   { title: 'Dentist', start: from + 60000, allDay: false }, { title: 'Trash night', start: new Date(new Date().setHours(24, 0, 0, 0)).getTime(), allDay: true }], 0) };
-const create = port => require(root + 'app/service/index.js').create({ port, host: '127.0.0.1', dataDir: data, origin: preview.baseURL, addresses: ['192.168.0.50'], calendar: feed });
+// A stand-in for the linked Dropbox folder: it holds one picture until the test empties it.
+const { readFileSync } = await import('node:fs');
+const { Readable } = await import('node:stream');
+let folder = [];
+const albumStub = { list: done => done(null, folder.slice()), image: (item, pipe, done) => { pipe(Readable.from([readFileSync(root + 'app/assets/wallpapers/' + item.path + '.jpg')])); done(null); } };
+const create = port => require(root + 'app/service/index.js').create({ port, host: '127.0.0.1', dataDir: data, origin: preview.baseURL, addresses: ['192.168.0.50'], calendar: feed, album: albumStub });
 let service = create(0);
 const port = await new Promise((resolve, reject) => service.start((error, value) => error ? reject(error) : resolve(value)));
 const base = 'http://127.0.0.1:' + port;
@@ -109,6 +114,24 @@ try {
   await home.evaluate(() => window.ShoreQA.look({ phone: 'on' }));
   await home.waitForFunction(wanted => { try { window.ShoreQA.look({ wall: wanted }); return true; } catch (error) { return false; } }, id);
   await home.waitForFunction(() => window.ShoreQA.ready());
+
+  // Album: a picture appears in the linked folder; Home prepares it while idle and it becomes a wallpaper.
+  folder = [{ key: 'rev0001', name: 'Forest walk', path: 'forest' }];
+  await page.evaluate(() => fetch('/api/dropbox/check', { method: 'POST', headers: { 'X-CleanFrame': '1' } }));
+  await home.goto(preview.baseURL + '/home/?night=0&albumidle=0&photos=' + encodeURIComponent(base));
+  let albumPhoto = null;
+  for (let i = 0; i < 90 && !albumPhoto; i++) { albumPhoto = (await (await fetch(base + '/api/tv')).json()).photos.find(p => p.album); if (!albumPhoto) await new Promise(resolve => setTimeout(resolve, 500)); }
+  check(!!albumPhoto && albumPhoto.name === 'Forest walk', 'Home turns a new folder picture into a wallpaper', JSON.stringify(albumPhoto));
+  if (albumPhoto) {
+    const soft = await fetch(base + '/p/' + albumPhoto.id + '-study-soft.jpg');
+    check(soft.status === 200 && (await soft.arrayBuffer()).byteLength > 1000, 'The album wallpaper has its prepared materials');
+    check((await (await fetch(base + '/api/tv')).json()).album.length === 0, 'A finished picture is not offered again');
+    folder = [];
+    await page.evaluate(() => fetch('/api/dropbox/check', { method: 'POST', headers: { 'X-CleanFrame': '1' } }));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    check(!(await (await fetch(base + '/api/tv')).json()).photos.some(p => p.album), 'Removing the picture from the folder removes its wallpaper');
+  }
+  await home.evaluate(wanted => window.ShoreQA.look({ wall: wanted }), id).catch(() => {});
 
   // Some TVs block loopback: with the first address dead, Home must find the service at the next one
   // and load the chosen phone photo from there.

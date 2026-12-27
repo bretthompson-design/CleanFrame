@@ -18,6 +18,7 @@ var path = require('path');
 var os = require('os');
 var crypto = require('crypto');
 var calendar = require('./calendar.js');
+var dropbox = require('./dropbox.js');
 
 var PORT = 8793;
 var MAX_PHOTOS = 40;
@@ -69,7 +70,9 @@ function create(options) {
   var port = options.port === undefined ? PORT : options.port;
   var packageId = options.packageId || 'nClrkHome1';
   var allowedOrigin = options.origin || null;   // preview and tests only
-  var dataDir = null, state = { code: null, sessions: [], photos: [], calendars: [] }, server = null;
+  var dataDir = null, state = { code: null, sessions: [], photos: [], calendars: [], dropbox: null, skipped: {} }, server = null;
+  // Album: pictures from a linked folder. The TV app turns each new one into a wallpaper while it is idle.
+  var album = { items: [], at: 0, busy: false, error: '', source: null, linking: null };
   var agenda = { events: [], at: 0, busy: false, failed: 0, offset: 0 };
   var failures = 0, lockedUntil = 0, page = null, sockets = [];
 
@@ -104,7 +107,9 @@ function create(options) {
         if (Array.isArray(saved.calendars)) state.calendars = saved.calendars.map(calendar.allowed).filter(Boolean).slice(0, 4);
         if (Array.isArray(saved.photos)) state.photos = saved.photos.filter(function (p) {
           return p && /^u-[a-z0-9]{10}$/.test(p.id) && fs.existsSync(path.join(dataDir, p.id + '.jpg'));
-        }).map(function (p) { var m = cleanMeta(p); return { id: p.id, name: cleanName(p.name), tone: m.tone, ut: m.ut, frostVeil: m.frostVeil }; });
+        }).map(function (p) { var m = cleanMeta(p); return { id: p.id, name: cleanName(p.name), tone: m.tone, ut: m.ut, frostVeil: m.frostVeil, album: /^[0-9a-zA-Z]{1,40}$/.test(p.album || '') ? p.album : undefined }; });
+        if (saved.dropbox && /^[a-z0-9]{8,40}$/.test(saved.dropbox.key || '') && typeof saved.dropbox.refresh === 'string') state.dropbox = { key: saved.dropbox.key, refresh: saved.dropbox.refresh.slice(0, 400) };
+        if (saved.skipped && typeof saved.skipped === 'object') state.skipped = saved.skipped;
       }
     } catch (e) { /* first run */ }
     if (!state.code) { state.code = String(100000 + crypto.randomBytes(4).readUInt32BE(0) % 900000); save(); }
@@ -155,7 +160,58 @@ function create(options) {
     });
   }
   function currentEvents() { var now = Date.now(); return agenda.events.filter(function (e) { return e.start + (e.allDay ? 86400000 : 3600000) > now; }).slice(0, 3); }
-  function tvPhotos() { return state.photos.map(function (p) { return { id: p.id, name: p.name, tone: p.tone, ut: p.ut, frostVeil: p.frostVeil }; }); }
+  function albumSource() {
+    if (options.album) return options.album;
+    if (!state.dropbox) return null;
+    if (!album.source) album.source = dropbox.create(state.dropbox);
+    return album.source;
+  }
+  function albumDone(key) { return state.photos.some(function (p) { return p.album === key; }); }
+  function albumPending() { return state.photos.length >= MAX_PHOTOS ? [] : album.items.filter(function (item) { return !albumDone(item.key) && !state.skipped[item.key]; }); }
+  // Reads the folder at most every three hours (or when asked) and drops wallpapers whose picture left the folder.
+  function syncAlbum(force) {
+    var source = albumSource();
+    if (!source) { album.items = []; return; }
+    if (album.busy || (!force && Date.now() - album.at < 3 * 3600000)) return;
+    album.busy = true;
+    source.list(function (error, items) {
+      var keep = {}, gone;
+      album.busy = false; album.at = Date.now();
+      if (error) { album.error = String(error.message || error).slice(0, 120); return; }
+      album.error = ''; album.items = items.slice(0, 200);
+      album.items.forEach(function (item) { keep[item.key] = true; });
+      gone = state.photos.filter(function (p) { return p.album && !keep[p.album]; });
+      if (gone.length) {
+        state.photos = state.photos.filter(function (p) { return gone.indexOf(p) < 0; });
+        try { save(); } catch (e) { log('save failed: ' + e.message); }
+        gone.forEach(function (p) { removeFiles(p.id); });
+      }
+    });
+  }
+  // Saves one prepared photo (seven JPEGs as base64). Returns { id } or { status, error }.
+  function storePhoto(body, albumKey) {
+    var files = body.files && typeof body.files === 'object' ? body.files : {}, kinds = Object.keys(FILES), buffers = {}, i, data, id, meta;
+    if (state.photos.length >= MAX_PHOTOS) return { status: 409, error: 'The TV already has ' + MAX_PHOTOS + ' photos. Remove one first.' };
+    for (i = 0; i < kinds.length; i++) {
+      data = typeof files[kinds[i]] === 'string' ? Buffer.from(files[kinds[i]], 'base64') : null;
+      if (!data || data.length < 200 || data.length > MAX_FILE || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return { status: 400, error: 'The photo did not arrive complete. Try again.' };
+      buffers[kinds[i]] = data;
+    }
+    id = 'u-' + crypto.randomBytes(8).toString('hex').slice(0, 10);
+    try {
+      kinds.forEach(function (kind) { fs.writeFileSync(path.join(dataDir, id + FILES[kind] + '.jpg'), buffers[kind]); });
+      meta = cleanMeta(body.meta);
+      state.photos.push({ id: id, name: cleanName(body.name), tone: meta.tone, ut: meta.ut, frostVeil: meta.frostVeil, album: albumKey });
+      save();
+    } catch (e) {
+      removeFiles(id);
+      state.photos = state.photos.filter(function (p) { return p.id !== id; });
+      log('save failed: ' + e.message);
+      return { status: 507, error: 'The TV could not save the photo. Its storage may be full.' };
+    }
+    return { id: id };
+  }
+  function tvPhotos() { return state.photos.map(function (p) { return { id: p.id, name: p.name, tone: p.tone, ut: p.ut, frostVeil: p.frostVeil, album: !!p.album }; }); }
   function removeFiles(id) {
     Object.keys(FILES).forEach(function (kind) { try { fs.unlinkSync(path.join(dataDir, id + FILES[kind] + '.jpg')); } catch (e) { /* already gone */ } });
   }
@@ -168,7 +224,7 @@ function create(options) {
     if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(host) && host !== 'localhost') return send(res, 400, { error: 'Open this page by the address shown on the TV.' });
 
     // --- TV app (loopback) ---
-    if (url === '/api/tv' || url === '/api/tv/stop') {
+    if (url === '/api/tv' || url === '/api/tv/stop' || url === '/api/tv/photo' || url === '/api/tv/skip') {
       // Only the installed app (not a page from a website) or the test preview may ask.
       if (!local || (origin && /^https?:/i.test(origin) && origin !== allowedOrigin)) return send(res, 403, { error: 'Not available.' });
       var cors = origin ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
@@ -178,10 +234,31 @@ function create(options) {
         setTimeout(function () { stop(); if (options.exitOnStop) process.exit(0); }, 100);
         return;
       }
-      refreshAgenda(zone ? Number(zone[1]) : NaN);
+      if (url === '/api/tv/photo' || url === '/api/tv/skip') {
+        // Sent as plain text so the TV app needs no cross-origin preflight.
+        if (req.method !== 'POST') return send(res, 405, { error: 'Not available.' }, null, cors);
+        return readBody(req, res, function (body) {
+          var key = String(body.key || ''), stored;
+          if (!album.items.some(function (item) { return item.key === key; }) || albumDone(key)) return send(res, 409, { error: 'Not wanted.' }, null, cors);
+          if (url === '/api/tv/skip') { state.skipped[key] = 1; try { save(); } catch (e) { /* asked again later */ } return send(res, 200, { ok: true }, null, cors); }
+          stored = storePhoto(body, key);
+          send(res, stored.id ? 200 : stored.status, stored.id ? { ok: true, photos: tvPhotos() } : { error: stored.error }, null, cors);
+        });
+      }
+      refreshAgenda(zone ? Number(zone[1]) : NaN); syncAlbum(false);
       var addresses = options.addresses || lanAddresses(), own = bare(req.socket.localAddress);
       if (!addresses.length && own && !loopback(req.socket.localAddress)) addresses = [own];
-      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: addresses, max: MAX_PHOTOS, photos: tvPhotos(), events: currentEvents() }, null, cors);
+      return send(res, 200, { version: 1, port: server.address().port, code: state.code, addresses: addresses, max: MAX_PHOTOS, photos: tvPhotos(), events: currentEvents(), album: albumPending().slice(0, 1).map(function (item) { return { key: item.key, name: cleanName(item.name) }; }) }, null, cors);
+    }
+    match = /^\/album\/([0-9a-zA-Z]{1,40})$/.exec(url);
+    if (match) {
+      var wanted = album.items.filter(function (item) { return item.key === match[1]; })[0], source = albumSource();
+      if (req.method !== 'GET' || !local || !wanted || !source) return send(res, 404, { error: 'Not found.' });
+      // The TV app draws this picture to a canvas, which needs permission for its origin.
+      return source.image(wanted, function (stream) {
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': origin || '*' });
+        stream.pipe(res);
+      }, function (error) { if (error && !res.headersSent) send(res, 502, { error: 'The picture could not be fetched.' }); });
     }
     match = /^\/p\/(u-[a-z0-9]{10})(|-thumb|-panel|-field-blur|-field-frost|-field-clear|-study-soft)\.jpg$/.exec(url);
     if (match) {
@@ -193,9 +270,10 @@ function create(options) {
     }
 
     // --- phone ---
+    if (url === '/prepare.js' && req.method === 'GET') return send(res, 200, fs.readFileSync(path.join(__dirname, '..', 'assets', 'prepare.js')), 'text/javascript; charset=utf-8');
     if (url === '/' && req.method === 'GET') {
       if (!page) page = fs.readFileSync(path.join(__dirname, 'phone.html'));
-      return send(res, 200, page, 'text/html; charset=utf-8', { 'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' });
+      return send(res, 200, page, 'text/html; charset=utf-8', { 'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' });
     }
     if (url.indexOf('/api/') !== 0) return send(res, 404, { error: 'Not found.' });
     // Changes need a header that another site cannot add without permission.
@@ -217,28 +295,39 @@ function create(options) {
     if (url === '/api/photos' && req.method === 'GET') return send(res, 200, { max: MAX_PHOTOS, photos: tvPhotos() });
     if (url === '/api/photos' && req.method === 'POST') {
       return readBody(req, res, function (body) {
-        var files = body.files && typeof body.files === 'object' ? body.files : {}, kinds = Object.keys(FILES), buffers = {}, i, data, id, meta;
-        if (state.photos.length >= MAX_PHOTOS) return send(res, 409, { error: 'The TV already has ' + MAX_PHOTOS + ' photos. Remove one first.' });
-        for (i = 0; i < kinds.length; i++) {
-          data = typeof files[kinds[i]] === 'string' ? Buffer.from(files[kinds[i]], 'base64') : null;
-          if (!data || data.length < 200 || data.length > MAX_FILE || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return send(res, 400, { error: 'The photo did not arrive complete. Try again.' });
-          buffers[kinds[i]] = data;
-        }
-        id = 'u-' + crypto.randomBytes(8).toString('hex').slice(0, 10);
-        try {
-          kinds.forEach(function (kind) { fs.writeFileSync(path.join(dataDir, id + FILES[kind] + '.jpg'), buffers[kind]); });
-          meta = cleanMeta(body.meta);
-          state.photos.push({ id: id, name: cleanName(body.name), tone: meta.tone, ut: meta.ut, frostVeil: meta.frostVeil });
-          save();
-        } catch (e) {
-          removeFiles(id);
-          state.photos = state.photos.filter(function (p) { return p.id !== id; });
-          log('save failed: ' + e.message);
-          return send(res, 507, { error: 'The TV could not save the photo. Its storage may be full.' });
-        }
+        var stored = storePhoto(body), id = stored.id;
+        if (!id) return send(res, stored.status, { error: stored.error });
         send(res, 200, { ok: true, id: id, photos: tvPhotos() });
       });
     }
+    if (url === '/api/dropbox' && req.method === 'GET') return send(res, 200, { linked: !!state.dropbox, error: album.error, found: album.items.length, waiting: albumPending().length, added: state.photos.filter(function (p) { return p.album; }).length });
+    if (url === '/api/dropbox/start' && req.method === 'POST') {
+      return readBody(req, res, function (body) {
+        var key = String(body.key || '').trim();
+        if (!/^[a-z0-9]{8,40}$/.test(key)) return send(res, 400, { error: 'That does not look like a Dropbox app key.' });
+        album.linking = dropbox.begin(key); album.linking.key = key;
+        send(res, 200, { ok: true, url: album.linking.url });
+      });
+    }
+    if (url === '/api/dropbox/finish' && req.method === 'POST') {
+      return readBody(req, res, function (body) {
+        var linking = album.linking;
+        if (!linking) return send(res, 400, { error: 'Start again with the app key.' });
+        (options.dropbox || dropbox).finish(linking.key, linking.verifier, String(body.code || '').trim(), function (error, refresh) {
+          if (error) return send(res, 400, { error: String(error.message || 'Dropbox did not accept that code.') });
+          state.dropbox = { key: linking.key, refresh: refresh }; album.linking = null; album.source = null; album.at = 0;
+          try { save(); } catch (e) { return send(res, 507, { error: 'The TV could not save that.' }); }
+          syncAlbum(true);
+          send(res, 200, { ok: true });
+        });
+      });
+    }
+    if (url === '/api/dropbox/unlink' && req.method === 'POST') {
+      state.dropbox = null; album.source = null; album.items = []; album.error = '';
+      try { save(); } catch (e) { log('save failed: ' + e.message); }
+      return send(res, 200, { ok: true });
+    }
+    if (url === '/api/dropbox/check' && req.method === 'POST') { syncAlbum(true); return send(res, 200, { ok: true }); }
     if (url === '/api/calendar' && req.method === 'GET') return send(res, 200, { count: state.calendars.length, failed: agenda.failed, checked: agenda.at, events: currentEvents() });
     if (url === '/api/calendar' && req.method === 'POST') {
       return readBody(req, res, function (body) {

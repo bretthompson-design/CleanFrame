@@ -47,7 +47,7 @@
     if (/^http:\/\/[0-9a-z.]+:8793$/.test(localStorage.getItem(PHOTO_BASE_KEY) || '')) PHOTO_BASE = localStorage.getItem(PHOTO_BASE_KEY);
   } catch (err) { /* default address */ }
   var PHOTO_KEY = 'cleanframe.userwalls.v1', PHOTO_RETRY = [1500, 4000, 10000, 20000], PHOTO_REFRESH = 5 * 60 * 1000;
-  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0, photoFault = '', PHOTO_AGAIN = 30000, photoLooks = 0;
+  var BUILT_IN_WALLS = WALLS.length, photoInfo = null, photoState = 'starting', photoApplied = null, photoTimer = 0, photoFault = '', PHOTO_AGAIN = 30000, photoLooks = 0, lastPress = Date.now();
   function isUserWall(id) { return /^u-[a-z0-9]{10}$/.test(id); }
   function userWall(p) {
     if (!p || !isUserWall(p.id)) return null;
@@ -674,6 +674,7 @@
         photoInfo = { code: String(data.code || ''), port: Number(data.port) || 8793, addresses: data.addresses && data.addresses.join ? data.addresses : [] };
         agendaEvents = (data.events && data.events.filter ? data.events : []).filter(function (e) { return e && typeof e.start === 'number' && typeof e.title === 'string'; });
         photoState = 'ready'; setUserWalls(data.photos);
+        if (data.album && data.album[0]) albumNext(data.album[0]);
         if (top().id === 'home') renderCaption(top(), homeState(top()));
         // A phone photo chosen earlier could not load from the old address: load it from the new one.
         if (moved && isUserWall(S.c.wall) && wall(S.c.wall) && S.wallShown !== S.c.wall) setLook({ wall: S.c.wall }, { transient: true });
@@ -689,6 +690,36 @@
       }
       if (photoPanelOpen()) render();
     });
+  }
+  /* Album pictures (a linked Dropbox folder): one at a time, and only while Home has been left alone,
+     Home draws the picture and prepares its wallpaper files, then hands them to the service. */
+  var albumBusy = false, ALBUM_IDLE = 90000;
+  function albumPost(name, body, done) {
+    var x = new window.XMLHttpRequest();
+    try {
+      x.open('POST', PHOTO_BASE + name, true); x.timeout = 60000; x.setRequestHeader('Content-Type', 'text/plain');
+      x.onload = function () { done(x.status === 200); }; x.onerror = x.ontimeout = function () { done(false); };
+      x.send(JSON.stringify(body));
+    } catch (err) { done(false); }
+  }
+  function albumNext(item) {
+    var im, quiet = Date.now() - lastPress > (/[?&]albumidle=0/.test(window.location.search) ? 0 : ALBUM_IDLE);
+    if (albumBusy || !window.CleanFramePrepare || document.hidden || top().id !== 'home' || !quiet || !/^[0-9a-zA-Z]{1,40}$/.test(item.key)) return;
+    albumBusy = true;
+    function again(ok) { albumBusy = false; if (ok) { clearTimeout(photoTimer); photoTimer = setTimeout(function () { syncPhotos(PHOTO_RETRY.length); }, 15000); } }
+    im = new Image(); im.crossOrigin = 'anonymous';
+    im.onerror = function () { again(false); };
+    im.onload = function () {
+      setTimeout(function () {
+        var out = null;
+        if (document.hidden || top().id !== 'home') { again(false); return; }
+        try { out = im.naturalWidth >= 640 ? window.CleanFramePrepare(im, { x: .5, y: .5 }) : null; } catch (err) { out = null; }
+        // A picture this TV cannot prepare is set aside so it is not tried again every few minutes.
+        if (!out) albumPost('/api/tv/skip', { key: item.key }, again);
+        else albumPost('/api/tv/photo', { key: item.key, name: item.name, meta: out.meta, files: out.files }, again);
+      }, 50);
+    };
+    im.src = PHOTO_BASE + '/album/' + item.key;
   }
   function photoReason() {
     if (S.c.phone === 'off') return 'Turn on to add your own wallpapers from a phone on your home Wi-Fi.';
@@ -1487,7 +1518,7 @@
   /* ---------- Dispatch ---------- */
   function norm() { var t = top(), v = V[t.id]; if (v.norm) v.norm(t); }
   function press(k) {
-    syncArt();
+    lastPress = Date.now(); syncArt();
     if (wakeHome()) return;
     norm();
     var t = top();

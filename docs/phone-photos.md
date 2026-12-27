@@ -47,3 +47,28 @@ Checks: `pnpm check:photos` (add a folder argument to keep screenshots).
   Home is showing between 8 and 11 pm, sets the Hue scene last chosen from the
   Lights tile.
 - Choosing several photos at once on the phone adds them all, centered.
+
+## Dropbox album
+
+Pictures in one Dropbox folder become wallpapers without the phone. Not yet
+run against the real Dropbox service or on a TV; the browser check uses a
+stand-in folder.
+
+One-time setup by the owner:
+
+1. At dropbox.com/developers/apps choose Create app, Scoped access, App
+   folder, and any unique name.
+2. On the app's Permissions tab tick `files.metadata.read` and
+   `files.content.read`, then Submit.
+3. On the Settings tab copy the App key (not the secret).
+4. On the TV's phone page, under Dropbox album, paste the key, tap Connect,
+   open the link, allow access, and paste the code Dropbox shows.
+5. Put pictures in Dropbox under Apps/<the app's name>.
+
+How it works: the service lists the folder every three hours (or on "Check
+the folder now"), asks Dropbox for a screen-sized JPEG of each new picture,
+and offers them to Home one at a time. Home prepares the wallpaper files with
+`assets/prepare.js` only while it is showing and no button has been pressed
+for 90 seconds, so navigation is never competing with it. Pictures removed
+from the folder are removed from the TV. Manual and album photos share the
+40-photo limit. The link is a refresh token kept in the service's data folder.
