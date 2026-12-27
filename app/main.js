@@ -60,10 +60,10 @@
     bg: ['dark', 'light', 'photo'], layout: ['list', 'dock', 'horizon'], apps: ['icons', 'both', 'text'], controls: ['icons', 'both', 'text'],
     focus: ['type', 'glass', 'solid'], material: ['soft', 'frost', 'tint'], title: ['below', 'above'],
     frame: ['off', 'slim', 'wide'], border: ['paper', 'sand', 'charcoal'], idle: ['off', '20', '60', '300'],
-    brightness: ['55', '70', '85', '100'], clock: ['12', '24'], date: ['on', 'off'], weather: ['on', 'off']
+    brightness: ['55', '70', '85', '100'], clock: ['12', '24'], date: ['on', 'off'], weather: ['forecast', 'on', 'off'], night: ['on', 'off']
   };
   fontChoices();
-  var LOOK_NAMES = { bg: 'Background', layout: 'Layout', apps: 'App display', font: 'Typography', controls: 'Home controls', focus: 'Focus', material: 'Material', frame: 'Inset', border: 'Frame colour', idle: 'Hide controls', brightness: 'Idle brightness', title: 'App name', wall: 'Wallpaper', mode: 'Rotation', clock: 'Clock', date: 'Date', weather: 'Weather', art: 'Art Mode timer' };
+  var LOOK_NAMES = { bg: 'Background', layout: 'Layout', apps: 'App display', font: 'Typography', controls: 'Home controls', focus: 'Focus', material: 'Material', frame: 'Inset', border: 'Frame colour', idle: 'Hide controls', brightness: 'Idle brightness', title: 'App name', wall: 'Wallpaper', mode: 'Rotation', clock: 'Clock', date: 'Date', weather: 'Weather', night: 'Evening dimming', art: 'Art Mode timer' };
   var VALUE_NAMES = {
     dark: 'Dark', light: 'Light', photo: 'Photo', list: 'List', dock: 'Dock', horizon: 'Horizon', type: 'Type', glass: 'Glass', solid: 'Solid',
     soft: 'Soft', frost: 'Frost', tint: 'Clear tint', icons: 'Icons', both: 'Icons and text', text: 'Text', below: 'Below', above: 'Above',
@@ -419,7 +419,7 @@
       brightness: pick(modern.brightness, LOOK_VALUES.brightness, '85'),
       apps: pick(modern.apps, LOOK_VALUES.apps, legacyList ? 'text' : 'icons'), controls: pick(modern.controls, LOOK_VALUES.controls, 'icons'),
       focus: pick(modern.focus, LOOK_VALUES.focus, legacyList ? 'type' : 'glass'), material: pick(modern.material, LOOK_VALUES.material, 'soft'),
-      clock: pick(modern.clock, LOOK_VALUES.clock, '12'), date: pick(modern.date, LOOK_VALUES.date, 'on'), weather: pick(modern.weather, LOOK_VALUES.weather, 'on'),
+      clock: pick(modern.clock, LOOK_VALUES.clock, '12'), date: pick(modern.date, LOOK_VALUES.date, 'on'), weather: pick(modern.weather, LOOK_VALUES.weather, 'forecast'), night: pick(modern.night, LOOK_VALUES.night, 'on'),
       font: pick(modern.font, LOOK_VALUES.font, 'manrope'), wall: wall(modern.wall || s.wallpaper) ? modern.wall || s.wallpaper : WALLS[0].id,
       home: h, recent: recent, lastApp: h.indexOf(s.lastApp) >= 0 ? s.lastApp : h[0], devices: DEVICES,
       mode: pick(s.mode, MODES.map(function (m) { return m.id; }), '15'),
@@ -1053,7 +1053,7 @@
   function choicePrefix(axis) { return axis === 'mode' ? 'rotation.' : 'choice.' + axis + '.'; }
   function choice(axis, value, disabled) {
     return { action: choicePrefix(axis) + value, axis: axis, value: value, disabled: !!disabled,
-      label: axis === 'brightness' ? value + '%' : axis === 'art' ? IDLE.filter(function (m) { return m.id === value; })[0].name : axis === 'date' || axis === 'weather' ? (value === 'on' ? 'Shown' : 'Hidden') : axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
+      label: axis === 'brightness' ? value + '%' : axis === 'art' ? IDLE.filter(function (m) { return m.id === value; })[0].name : axis === 'weather' ? (value === 'forecast' ? '5-day' : value === 'on' ? 'Today' : 'Hidden') : axis === 'date' ? (value === 'on' ? 'Shown' : 'Hidden') : axis === 'night' ? (value === 'on' ? 'On' : 'Off') : axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
   }
   function detailSections(t) {
     var flat = S.c.bg !== 'photo', inactive = !settingEnabled('material');
@@ -1093,7 +1093,8 @@
     if (t.group === 'clock') return [
       { id: 'clock', title: 'Hours', horizontal: true, items: options('clock', ['12', '24']) },
       { id: 'date', title: 'Date', horizontal: true, items: options('date', ['on', 'off']) },
-      { id: 'weather', title: 'Weather', horizontal: true, items: options('weather', ['on', 'off']) }
+      { id: 'weather', title: 'Weather', horizontal: true, items: options('weather', ['forecast', 'on', 'off']) },
+      { id: 'night', title: 'Evening dimming', horizontal: true, items: options('night', ['on', 'off']), reason: 'Dims the screen a little from 8 pm to 6 am.' }
     ];
     if (t.group === 'focus') return [
       { id: 'focus', title: 'Focus style', horizontal: true, items: options('focus', LOOK_VALUES.focus) },
@@ -1408,7 +1409,7 @@
     else stage.style.removeProperty('--dock-clock-ink');
     applyHomeFont();
     syncIdle();
-    sceneEl.style.setProperty('--idle-dim', String((100 - Number(S.c.brightness)) / 100));
+    syncNight();
     sceneEl.classList.toggle('idle-preview', idlePreview(t));
     if (!sheet || t.id === 'settings') renderHome(t);
     renderSheet(t, sheet);
@@ -1455,15 +1456,48 @@
   function dateText() { var d = new Date(); return DAYS[d.getDay()] + ', ' + MONTHS[d.getMonth()] + ' ' + d.getDate(); }
 
   /* ---------- Weather (Open-Meteo, no key; Cuyahoga Falls) ---------- */
-  var WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=41.134&longitude=-81.485&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&temperature_unit=fahrenheit&timezone=auto';
+  var WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=41.134&longitude=-81.485&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=6&temperature_unit=fahrenheit&timezone=auto';
   var WEATHER_WORDS = { 0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45: 'Fog', 48: 'Fog', 51: 'Drizzle', 53: 'Drizzle', 55: 'Drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle', 61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers', 95: 'Thunderstorm', 96: 'Thunderstorm', 99: 'Thunderstorm' };
   /* The last good reading is kept so it shows at once after a restart; an old one is hidden rather than left to mislead. */
-  var WEATHER_KEY = 'cleanframe.weather.v1', WEATHER_STALE = 3 * 3600000;
-  var weather = { text: '', at: 0, timer: 0, busy: false };
+  var WEATHER_KEY = 'cleanframe.weather.v1', WEATHER_STALE = 3 * 3600000, FORECAST_STALE = 12 * 3600000;
+  var WX = {
+    sun: '<circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/>',
+    partly: '<circle cx="8" cy="8.5" r="2.6"/><path d="M8 3.2v1.3M2.7 8.5H4M4.2 4.7l1 1M11.8 4.7l-1 1"/><path d="M9 19h8.2a3.3 3.3 0 0 0 .4-6.6 4.6 4.6 0 0 0-8.8 1A2.9 2.9 0 0 0 9 19Z"/>',
+    cloud: '<path d="M7 18h10.2a3.8 3.8 0 0 0 .5-7.6 5.4 5.4 0 0 0-10.4 1.2A3.3 3.3 0 0 0 7 18Z"/>',
+    fog: '<path d="M4 8h13M7 12h13M4 16h12M9 20h9"/>',
+    rain: '<path d="M7 14.5h10.2a3.8 3.8 0 0 0 .5-7.6A5.4 5.4 0 0 0 7.3 8.1 3.3 3.3 0 0 0 7 14.5Z"/><path d="m8.5 17.5-1 3M12.5 17.5l-1 3M16.5 17.5l-1 3"/>',
+    snow: '<path d="M7 14.5h10.2a3.8 3.8 0 0 0 .5-7.6A5.4 5.4 0 0 0 7.3 8.1 3.3 3.3 0 0 0 7 14.5Z"/><path d="M8 18.2h.01M12 18.2h.01M16 18.2h.01M10 21h.01M14 21h.01"/>',
+    storm: '<path d="M7 14.5h10.2a3.8 3.8 0 0 0 .5-7.6A5.4 5.4 0 0 0 7.3 8.1 3.3 3.3 0 0 0 7 14.5Z"/><path d="m12.5 16-2 3h3l-2 3"/>'
+  };
+  function wxIcon(code) {
+    var kind = code <= 1 ? 'sun' : code === 2 ? 'partly' : code === 3 ? 'cloud' : code <= 48 ? 'fog' : code <= 67 ? 'rain' : code <= 77 ? 'snow' : code <= 82 ? 'rain' : code <= 86 ? 'snow' : 'storm';
+    return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">' + WX[kind] + '</svg>';
+  }
+  /* Only dates and numbers are kept from the network or the cache; nothing is inserted as received. */
+  function cleanDays(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (d) {
+      if (d && /^\d{4}-\d{2}-\d{2}$/.test(String(d.t)) && typeof d.c === 'number' && typeof d.h === 'number' && typeof d.l === 'number' && out.length < 8) out.push({ t: String(d.t), c: Math.round(d.c), h: Math.round(d.h), l: Math.round(d.l) });
+    });
+    return out;
+  }
+  function forecastHtml() {
+    var now = new Date(), today = now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2), html = '', n = 0;
+    if (S.c.weather !== 'forecast' || !weatherEnabled() || Date.now() - weather.at > FORECAST_STALE) return '';
+    weather.days.forEach(function (d) {
+      var p = d.t.split('-');
+      if (d.t <= today || n >= 5) return;
+      n++;
+      html += '<span class="fc-day"><span class="fc-name">' + DAYS[new Date(+p[0], +p[1] - 1, +p[2]).getDay()].slice(0, 3) + '</span>' + wxIcon(d.c)
+        + '<span class="fc-temp">' + d.h + '\u00b0<span class="fc-low">' + d.l + '\u00b0</span></span></span>';
+    });
+    return n ? '<span class="cap-line cap-forecast">' + html + '</span>' : '';
+  }
+  var weather = { text: '', days: [], at: 0, timer: 0, busy: false };
   (function () {
     try {
       var saved = JSON.parse(localStorage.getItem(WEATHER_KEY) || 'null');
-      if (saved && typeof saved.text === 'string' && saved.text.length < 80 && typeof saved.at === 'number' && saved.at <= Date.now()) { weather.text = saved.text; weather.at = saved.at; }
+      if (saved && typeof saved.text === 'string' && saved.text.length < 80 && typeof saved.at === 'number' && saved.at <= Date.now()) { weather.text = saved.text; weather.at = saved.at; weather.days = cleanDays(saved.days); }
     } catch (e) { /* no cache */ }
   }());
   function weatherEnabled() { return S.c.weather !== 'off' && ((window.tizen && !window.__tv) || /[?&]weather=1/.test(window.location.search)); }
@@ -1472,11 +1506,11 @@
     if (weather.busy || !weatherEnabled() || typeof window.XMLHttpRequest === 'undefined') return;
     var xhr = new window.XMLHttpRequest(), done = false;
     weather.busy = true;
-    function finish(text) {
+    function finish(text, days) {
       if (done) return; done = true; weather.busy = false;
       if (text !== null) {
-        weather.text = text; weather.at = Date.now();
-        try { localStorage.setItem(WEATHER_KEY, JSON.stringify({ text: text, at: weather.at })); } catch (e) { /* shown for this session only */ }
+        weather.text = text; weather.at = Date.now(); weather.days = cleanDays(days);
+        try { localStorage.setItem(WEATHER_KEY, JSON.stringify({ text: text, at: weather.at, days: weather.days })); } catch (e) { /* shown for this session only */ }
         if (top().id === 'home' || top().id === 'settings' || isSettingsDetail(top())) renderCaption(top(), homeState(top()));
       }
     }
@@ -1488,7 +1522,8 @@
           var day = data && data.daily, hi = day && day.temperature_2m_max && day.temperature_2m_max[0], lo = day && day.temperature_2m_min && day.temperature_2m_min[0];
           if (typeof t !== 'number') { finish(null); return; }
           finish(Math.round(t) + '\u00b0' + (WEATHER_WORDS[code] ? ' \u00b7 ' + WEATHER_WORDS[code] : '')
-            + (typeof hi === 'number' && typeof lo === 'number' ? ' \u00b7 H ' + Math.round(hi) + '\u00b0 L ' + Math.round(lo) + '\u00b0' : ''));
+            + (typeof hi === 'number' && typeof lo === 'number' ? ' \u00b7 H ' + Math.round(hi) + '\u00b0 L ' + Math.round(lo) + '\u00b0' : ''),
+            day && Array.isArray(day.time) && day.weather_code ? day.time.map(function (time, i) { return { t: time, c: day.weather_code[i], h: day.temperature_2m_max[i], l: day.temperature_2m_min[i] }; }) : []);
         } catch (e) { finish(null); }
       };
       xhr.onerror = xhr.ontimeout = function () { finish(null); };
@@ -1510,6 +1545,7 @@
     var html = '<span class="clock">' + clockHtml() + '</span>';
     if (S.c.date !== 'off') html += '<span class="cap-line cap-date">' + dateText() + (weatherText() ? '<span class="cap-weather">' + esc(weatherText()) + '</span>' : '') + '</span>';
     else if (weatherText()) html += '<span class="cap-line cap-date"><span class="cap-weather is-alone">' + esc(weatherText()) + '</span></span>';
+    html += forecastHtml();
     if (S.c.layout !== 'horizon' && S.c.apps !== 'icons' && hs.items[hs.i] && (S.c.layout === 'list' ? photoLabel(hs.items[hs.i].id, false).size < 88 || photoLabel(hs.items[hs.i].id, false).ellipsis : hs.zone === 'apps' && reducedDockLabel(hs.items[hs.i].id))) html += '<span class="cap-line full-name">' + esc(app(hs.items[hs.i].id).name) + '</span>';
     setHTML(caption, html);
   }
@@ -2315,9 +2351,21 @@
       if (rotationActive()) setLook({ wall: WALLS[(wallIndex(S.c.wall) + 1) % WALLS.length].id }, { row: 'bg' });
     }, Math.max(10, mode().min * QA.minuteMs - activeMs));
   }
+  /* Evening dimming: the same black layer as idle dimming, so the picture, glass and text stay matched. */
+  var NIGHT_DIM = 0.28;
+  function isNight() {
+    var h = new Date().getHours(), forced = /[?&]night=([01])/.exec(window.location.search);
+    return S.c.night !== 'off' && (forced ? forced[1] === '1' : h >= 20 || h < 6);
+  }
+  function syncNight() {
+    var night = isNight();
+    sceneEl.classList.toggle('is-night', night);
+    sceneEl.style.setProperty('--idle-dim', String(Math.max((100 - Number(S.c.brightness)) / 100, night ? NIGHT_DIM : 0)));
+  }
   function updateClock() {
     clearTimeout(clockTimer);
     if (document.hidden) return;
+    syncNight();
     if (top().id === 'home' || top().id === 'settings' || isSettingsDetail(top())) renderCaption(top(), homeState(top()));
     clockTimer = setTimeout(updateClock, 60000 - (Date.now() % 60000) + 30);
   }
