@@ -58,6 +58,8 @@
         }
         if (video && Array.isArray(video.disconnected)) video.disconnected.forEach(function (src) { record(src, false); });
         if (video && Array.isArray(video.connected)) video.connected.forEach(function (src) { record(src, true); });
+        // Owner-listed ports the TV left out are still offered; the TV decides whether it can switch to them.
+        (window.CleanFrameExtraInputs || []).forEach(function (n) { if (!byPort[String(n)]) record({ type: 'HDMI', number: n }, false); });
         list.sort(function (a, b) { return a.number - b.number; });
         finish(null, list);
       }, function (err) { finish(failure(err)); });
