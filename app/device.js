@@ -37,7 +37,7 @@
     function finish(err, value) { if (finished) return; finished = true; clearTimeout(timer); done(err, value); }
     return finish;
   }
-  var sourceCancel = null;
+  var sourceCancel = null, reported = '';
   function cancelSource() { if (sourceCancel) sourceCancel(); }
   function sources(done) {
     var sys = window.tizen && window.tizen.systeminfo, tvw = window.tizen && window.tizen.tvwindow;
@@ -58,8 +58,29 @@
         }
         if (video && Array.isArray(video.disconnected)) video.disconnected.forEach(function (src) { record(src, false); });
         if (video && Array.isArray(video.connected)) video.connected.forEach(function (src) { record(src, true); });
-        // Owner-listed ports the TV left out are still offered; the TV decides whether it can switch to them.
-        (window.CleanFrameExtraInputs || []).forEach(function (n) { if (!byPort[String(n)]) record({ type: 'HDMI', number: n }, false); });
+        // Owner-listed ports the TV left out are still offered. tvwindow.setSource only takes the TV's own
+        // source objects, so an extra port borrows the prototype of any source the TV did report.
+        var seen = [], proto = null;
+        ['connected', 'disconnected'].forEach(function (group) {
+          if (video && Array.isArray(video[group])) video[group].forEach(function (src) {
+            if (!src) return;
+            seen.push(String(src.type) + ' ' + String(src.number) + (group === 'connected' ? '' : ' (off)'));
+            if (!proto) proto = Object.getPrototypeOf(src);
+          });
+        });
+        reported = seen.length ? seen.join(', ') : 'none';
+        (window.CleanFrameExtraInputs || []).forEach(function (n) {
+          if (byPort[String(n)]) return;
+          var src = { type: 'HDMI', number: n };
+          try {
+            if (proto && proto !== Object.prototype) {
+              src = Object.create(proto);
+              Object.defineProperty(src, 'type', { value: 'HDMI', enumerable: true });
+              Object.defineProperty(src, 'number', { value: n, enumerable: true });
+            }
+          } catch (err) { src = { type: 'HDMI', number: n }; }
+          record(src, false);
+        });
         list.sort(function (a, b) { return a.number - b.number; });
         finish(null, list);
       }, function (err) { finish(failure(err)); });
@@ -94,9 +115,15 @@
               finish({ message: 'The input was selected, but the TV viewer could not open.', detail: 'Use the remote’s Source control to view the input.' });
             });
           } catch (error) { finish({ message: 'The input was selected, but the TV viewer could not open.' }); }
-        }, function (error) { if (!finished) finish(failure(error)); });
-      } catch (error) { finish(failure(error)); }
+        }, function (error) { if (!finished) finish(explain(error)); });
+      } catch (error) { finish(explain(error)); }
     });
+    // A refused switch says which sources the TV itself listed, so a missing port can be diagnosed from a photo.
+    function explain(error) {
+      var fault = failure(error);
+      fault.detail = (fault.detail ? fault.detail + ' ' : '') + 'TV sources: ' + reported + '.';
+      return fault;
+    }
   }
   function launchApp(id, done) {
     if (!api()) { unavailable(done); return; }
